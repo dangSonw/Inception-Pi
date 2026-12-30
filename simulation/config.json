@@ -1,0 +1,14 @@
+{
+  "frame_m": {"width": 1.5, "depth": 0.84, "height": 0.90},
+  "rail_height_mm": 580,
+  "travel_mm": {"x": 1260, "y": 640, "z": 110},
+  "steps_per_mm": {"x": 5, "y": 5, "z": 5},
+  "collision_gap_mm": 140,
+  "initial_mm": [720, 345, 54, 1155, 430, 54],
+  "step_interval_ms": 3,
+  "cycle_speed_mm_s": 300,
+  "cutter_ms": 1200,
+  "servo_open_deg": 20,
+  "servo_closed_deg": 85,
+  "auto_demo": false
+}

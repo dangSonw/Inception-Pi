@@ -1,0 +1,14 @@
+{
+  "name": "test_0012",
+  "split": "test",
+  "box": [
+    377.32,
+    190.81,
+    492.57,
+    466.26
+  ],
+  "label": "Drink carton",
+  "image_id": 12,
+  "annotation_id": 35,
+  "url": "https://img.tacodataset.org/thumb/47803337262_640.jpg"
+}

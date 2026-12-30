@@ -1,0 +1,10 @@
+.run/
+__pycache__/
+*.py[cod]
+*.so
+*.pt
+*.nb
+*.log
+*.before-simulation
+/firmware/main
+/control/network.json

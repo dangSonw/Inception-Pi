@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Control · SAM 3.1</title>
+<style>
+:root{color-scheme:dark;--bg:#222635;--panel:#2d3142;--raised:#393e53;--ink:#f5f5f5;--muted:#bfc0c0;--soft:#a9b4c9;--line:#505970;--accent:#f08a59;--blue:#83afea;--green:#83d6ad;--bad:#ff9a89;--ease:cubic-bezier(.2,.8,.2,1)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1320px;margin:auto;padding:22px 28px 40px}header,.row,.section-head,.brand,.switch-line{display:flex;align-items:center;gap:12px}
+header,.section-head,.switch-line{justify-content:space-between}header{margin-bottom:20px}.brand{gap:13px}
+.logo{width:42px;height:42px;border-radius:12px;background:var(--raised);color:var(--accent);display:grid;place-items:center;border:1px solid var(--line)}
+h1,h2,h3,p{margin:0}h1{font-size:25px;letter-spacing:-.035em;line-height:1.2}h2{font-size:17px;letter-spacing:-.015em}h3{font-size:14px}
+.sub,.muted,small{color:var(--muted)}.sub{font-size:13px;margin-top:3px}.badge{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:100px;padding:5px 11px;font-size:12px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--soft)}.dot.good{background:var(--green)}.dot.bad{background:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.panel,.metric{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0}.panel{padding:18px}.metric{padding:16px 18px}
+.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.11em;font-weight:700;color:var(--soft)}
+.value{font-size:29px;font-weight:650;letter-spacing:-.045em;line-height:1.25;margin:7px 0 3px;font-variant-numeric:tabular-nums}
+.meter{height:5px;background:var(--raised);border-radius:8px;overflow:hidden;margin-top:12px}.meter i{display:block;height:100%;background:var(--blue);border-radius:8px;transition:width .2s var(--ease)}
+.grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:12px;align-items:start}.stack{display:grid;gap:12px}
+.section-head{margin-bottom:12px;flex-wrap:wrap}.switch-line{gap:9px;font-size:13px}.switch{width:46px;height:26px;padding:3px;border-radius:20px;background:#525b70;border:1px solid #65708a;position:relative;cursor:pointer}
+.switch:before{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .18s var(--ease)}
+.switch[aria-checked=true]{background:#317459;border-color:#64a887}.switch[aria-checked=true]:before{transform:translateX(20px)}
+.preview{aspect-ratio:4/3;border:1px solid #464e64;border-radius:10px;background-color:#242839;background-image:linear-gradient(#343a4b 1px,transparent 1px),linear-gradient(90deg,#343a4b 1px,transparent 1px);background-size:26px 26px;position:relative;display:grid;place-items:center;overflow:hidden}
+.preview img{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.placeholder{text-align:center;color:var(--soft);padding:20px}.placeholder svg{margin-bottom:8px}
+.meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}.meta div{padding:8px 10px;background:var(--raised);border-radius:8px;min-width:0}.meta b{display:block;font-size:14px;overflow-wrap:anywhere}.meta small{font-size:11px}
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:12px 0 0;padding:0;list-style:none}
+.flow li{border:1px solid var(--line);background:var(--raised);border-radius:9px;padding:9px 7px;text-align:center;position:relative;font-size:13px}
+.flow li:not(:last-child):after{content:"→";position:absolute;right:-16px;color:var(--soft)}.flow li.active{border-color:var(--accent);color:var(--accent)}
+.chart{width:100%;height:auto;display:block;margin-top:8px;background:#282c3d;border-radius:8px}.chart .gridline{stroke:#444b60;stroke-width:1}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:9px}.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.readout{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.readout div{background:var(--raised);border-radius:8px;padding:9px}.readout b{display:block;font-size:17px}
+.wide{margin-top:12px}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;border-bottom:1px solid var(--line);padding:9px 8px;white-space:nowrap}th{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--soft)}tr:last-child td{border-bottom:0}
+button,input{font:inherit}button{background:var(--raised);color:var(--ink);border:1px solid #65708a;border-radius:8px;padding:8px 12px;cursor:pointer;transition:background .15s var(--ease),transform .12s var(--ease)}
+button:active{transform:scale(.97)}button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+@media(hover:hover) and (pointer:fine){button:hover{background:#495269}}
+button.primary{background:#315c49;border-color:#61977d}button.danger{background:#603b40;border-color:#a36a67}
+.controls{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.fields{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:10px 0}
+label{font-size:12px;color:var(--muted)}input[type=number]{display:block;width:100%;margin-top:3px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:7px}
+details{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}summary{cursor:pointer;color:var(--muted)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:var(--bg);padding:10px;border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace}
+#notice{color:var(--accent);font-size:13px;margin:8px 0;min-height:20px}.warning{color:var(--bad);font-size:13px;margin-top:8px}.foot{font-size:12px;color:var(--soft);margin-top:15px}
+[hidden]{display:none!important}
+@media(min-width:681px) and (max-width:850px){main{padding:14px}.grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}.panel,.metric{padding:12px}.value{font-size:23px}}
+@media(max-width:680px){main{padding:14px}.grid{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.metric:last-child{grid-column:span 2}}
+@media(max-width:480px){.cards{grid-template-columns:1fr}.metric:last-child{grid-column:auto}header{align-items:flex-start;flex-direction:column}.panel{padding:13px}.meta{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important;transform:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="brand"><div class="logo" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="8" y="8" width="8" height="8" rx="1"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/></svg></div>
+ <div><div class="eyebrow">Orange Pi 4 Pro</div><h1>Điều khiển SAM 3.1</h1><p class="sub">Camera, firmware và tài nguyên hệ thống</p></div></div>
+ <div class="badge"><i id="connDot" class="dot"></i><span id="conn">Đang kết nối</span></div>
+</header>
+<div class="cards">
+ <section class="metric"><div class="eyebrow">RAM hệ thống</div><div class="value" id="ram">—</div><small id="ramSub">Đang đọc</small><div class="meter"><i id="ramBar"></i></div></section>
+ <section class="metric"><div class="eyebrow">Dung lượng lưu trữ</div><div class="value" id="disk">—</div><small id="diskSub">Đang đọc</small><div class="meter"><i id="diskBar"></i></div></section>
+ <section class="metric"><div class="eyebrow">Tuổi thọ eMMC đã dùng</div><div class="value" id="wear">—</div><small id="wearSub">Đang đọc</small></section>
+</div>
+<div id="warnings" class="warning" role="status"></div>
+<div class="grid">
+ <div class="stack">
+  <section class="panel">
+   <div class="section-head"><div><div class="eyebrow">Thị giác</div><h2>Camera và SAM</h2></div>
+    <div class="switch-line"><span>Cho phép camera</span><button class="switch" id="camToggle" role="switch" aria-label="Cho phép camera" aria-checked="false"></button></div>
+   </div>
+   <div class="preview"><img id="preview" alt="Ảnh camera và mask SAM" hidden>
+    <div id="placeholder" class="placeholder"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg><div id="camText">Camera đang nghỉ</div></div>
+   </div>
+   <div class="meta"><div><small>Trạng thái</small><b id="camState">—</b></div><div><small>Suy luận</small><b id="latency">—</b></div><div><small>Người xem</small><b id="viewers">0</b></div></div>
+   <p class="sub" style="margin-top:10px">Hộp vàng là gợi ý, vùng xanh là mask. Ảnh chỉ gửi khi có tab đang hiển thị.</p>
+  </section>
+  <section class="panel">
+   <div class="eyebrow">Luồng xử lý</div><h2>Trạng thái chương trình</h2>
+   <ol class="flow"><li id="flowCam">Camera</li><li id="flowSam">SAM</li><li id="flowFw">Firmware</li></ol>
+   <p class="sub" id="stage" style="margin-top:10px">—</p>
+   <div class="controls"><button class="primary" onclick="act('start')">Chạy</button><button class="danger" onclick="act('stop')">Dừng hệ thống</button><button onclick="act('restart')">Reset</button></div>
+  </section>
+ </div>
+ <div class="stack">
+  <section class="panel">
+   <div class="eyebrow">I/O toàn thiết bị</div><h2>Đọc và ghi ổ đĩa</h2>
+   <div class="readout"><div><small>Đọc</small><b id="readRate">—</b></div><div><small>Ghi</small><b id="writeRate">—</b></div></div>
+   <svg class="chart" viewBox="0 0 360 112" role="img" aria-label="Biểu đồ tốc độ đọc và ghi ổ đĩa trong ba phút gần nhất">
+    <path class="gridline" d="M0 28H360M0 56H360M0 84H360" fill="none"/>
+    <polyline id="readLine" points="" fill="none" stroke="#83afea" stroke-width="2"/>
+    <polyline id="writeLine" points="" fill="none" stroke="#f08a59" stroke-width="2"/>
+   </svg>
+   <div class="legend"><span><i class="key" style="background:var(--blue)"></i>Đọc</span><span><i class="key" style="background:var(--accent)"></i>Ghi</span><span id="ioScale">—</span></div>
+   <p class="sub" id="ioTotal" style="margin-top:8px">—</p>
+   <p class="sub">Số liệu toàn thiết bị, gồm cả chương trình khác. Biểu đồ giữ tối đa 3 phút trong RAM.</p>
+  </section>
+  <section class="panel">
+   <div class="eyebrow">Điều khiển IO</div><h2>STEP và DIR</h2>
+   <p id="fwState" class="sub" style="margin-top:8px">—</p>
+   <div class="controls"><button onclick="testIO()">Test IO</button><button class="danger" onclick="arm()">Cho phép chạy</button><button onclick="act('disarm')">Ngắt chạy</button></div>
+   <p class="sub" style="margin-top:9px">Chân 11 STEP, chân 12 DIR. Kiểm tra driver và hành trình trước khi cho phép chạy.</p>
+  </section>
+ </div>
+</div>
+<section class="panel wide">
+ <div class="section-head"><div><div class="eyebrow">Tiến trình</div><h2>RAM và CPU</h2></div><small id="swap">—</small></div>
+ <div class="table-wrap"><table><thead><tr><th>Tiến trình</th><th>PID</th><th>RAM RSS</th><th>Swap</th><th>CPU</th><th>I/O riêng</th></tr></thead><tbody id="processes"></tbody></table></div>
+ <svg class="chart" viewBox="0 0 360 70" role="img" aria-label="Xu hướng RAM hệ thống trong ba phút gần nhất">
+  <path class="gridline" d="M0 23H360M0 46H360" fill="none"/>
+  <polyline id="ramLine" points="" fill="none" stroke="#83d6ad" stroke-width="2"/>
+ </svg>
+ <p class="sub">RAM hệ thống trong tối đa 3 phút, theo mức RAM khả dụng.</p>
+ <p class="sub" style="margin-top:8px">RSS có thể trùng bộ nhớ dùng chung và không bao gồm mọi bộ nhớ NPU. I/O riêng chỉ hiện khi kernel cung cấp bộ đếm.</p>
+</section>
+<section class="panel wide">
+ <div class="section-head"><div><div class="eyebrow">Cấu hình</div><h2>Hộp gợi ý SAM</h2></div></div>
+ <p class="sub">Tọa độ chuẩn hóa theo ảnh, từ 0 đến 1.</p>
+ <div class="fields"><label>x1<input id="b0" type="number" min="0" max="1" step=".01"></label><label>y1<input id="b1" type="number" min="0" max="1" step=".01"></label><label>x2<input id="b2" type="number" min="0" max="1" step=".01"></label><label>y2<input id="b3" type="number" min="0" max="1" step=".01"></label></div>
+ <button onclick="saveBox()">Lưu hộp</button>
+ <details><summary>Sự kiện xử lý</summary><pre id="events">—</pre></details>
+ <details><summary>Nhật ký và lỗi</summary><pre id="log">—</pre><p id="error" class="warning"></p></details>
+</section>
+<div id="notice" role="status" aria-live="polite"></div>
+<p class="foot">Theo dõi khi trang hiển thị. Khi không còn người xem, hệ thống ngừng tạo và gửi ảnh xem trước. Camera và SAM tiếp tục điều khiển khi được bật.</p>
+</main>
+<script>
+let token="__TOKEN__";
+const $=id=>document.getElementById(id);
+const id=Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join("");
+let initialized=false,busy=false,requested=false,lastFrame=-1,live=true;
+const MiB=1048576,GiB=1073741824;
+function bytes(n){if(n==null)return "—";if(n>=GiB)return (n/GiB).toFixed(1)+" GiB";if(n>=MiB)return (n/MiB).toFixed(1)+" MiB";if(n>=1024)return (n/1024).toFixed(1)+" KiB";return Math.round(n)+" B"}
+function rate(n){return n==null?"—":bytes(n)+"/s"}
+async function post(action,extra={},keepalive=false){
+ const send=()=>fetch("/api/action",{method:"POST",keepalive,headers:{"Content-Type":"application/json","X-Local-Token":token},body:JSON.stringify({action,...extra})});
+ let r=await send();
+ if(r.status===403){
+  const session=await fetch("/api/session",{cache:"no-store"});
+  if(!session.ok)throw Error(session.status);
+  token=(await session.json()).token;r=await send()
+ }
+ if(!r.ok)throw Error(r.status);
+ return await r.json()
+}
+async function act(action,extra={}){try{await post(action,extra);$("notice").textContent="Đã gửi yêu cầu.";if(!busy)refresh()}catch(e){$("notice").textContent=e.message}}
+$("camToggle").onclick=()=>act(requested?"camera_off":"camera_on");
+function testIO(){if(confirm("Chỉ test khi STEP và DIR chưa nối tải. Tiếp tục?"))act("test")}
+function arm(){if(confirm("Đã xác định gốc, chiều và hành trình của cơ cấu?"))act("arm")}
+function saveBox(){act("box",{box:[0,1,2,3].map(i=>Number($("b"+i).value))})}
+function wearText(raw){
+ if(!raw)return "Không có dữ liệu";
+ return raw.split(/\s+/).map(x=>{const n=parseInt(x,16);return n>=1&&n<=10?((n-1)*10)+"–"+(n*10)+"%":n===11?"Vượt tuổi thọ":"—"}).join(" / ")
+}
+function graph(history){
+ const points=history.filter(h=>h.read!=null&&h.write!=null);
+ const max=Math.max(1024,...points.flatMap(h=>[h.read,h.write]));
+ const line=key=>points.map((h,i)=>(points.length<2?0:i*360/(points.length-1)).toFixed(1)+","+(106-h[key]/max*100).toFixed(1)).join(" ");
+ $("readLine").setAttribute("points",line("read"));$("writeLine").setAttribute("points",line("write"));$("ioScale").textContent="Trần "+rate(max)
+}
+function ramGraph(history,total){
+ const points=history.filter(h=>h.memory!=null);
+ const line=points.map((h,i)=>(points.length<2?0:i*360/(points.length-1)).toFixed(1)+","+(66-Math.min(1,h.memory/total)*62).toFixed(1)).join(" ");
+ $("ramLine").setAttribute("points",line)
+}
+function table(processes){
+ const body=$("processes");body.replaceChildren();
+ for(const [name,p] of Object.entries(processes||{})){
+  const tr=document.createElement("tr");
+  const io=p.io&&p.io.read_bytes!==undefined?bytes(p.io.read_bytes)+" / "+bytes(p.io.write_bytes):"Không hỗ trợ";
+  for(const v of [name,p.pid,bytes(p.rss),bytes(p.swap),p.cpu==null?"—":p.cpu.toFixed(1)+"%",io]){const td=document.createElement("td");td.textContent=v;tr.append(td)}body.append(tr)
+ }
+}
+function render(s){
+ const m=s.metrics||{},mem=m.memory||{},disk=m.disk||{},health=disk.health||{},cam=s.camera||{},f=s.firmware||{},r=s.main||{};
+ requested=!!cam.requested;$("camToggle").setAttribute("aria-checked",String(requested));
+ $("conn").textContent="Đã kết nối";$("connDot").className="dot good";
+ if(mem.total){const pct=mem.used/mem.total*100;$("ram").textContent=pct.toFixed(0)+"%";$("ramSub").textContent=bytes(mem.available)+" khả dụng / "+bytes(mem.total);$("ramBar").style.width=pct+"%"}
+ if(disk.total){const pct=(disk.total-disk.free)/disk.total*100;$("disk").textContent=pct.toFixed(0)+"%";$("diskSub").textContent=bytes(disk.free)+" còn trống · "+(disk.device||"thiết bị");$("diskBar").style.width=pct+"%"}
+ $("wear").textContent=wearText(health.life_time);
+ const eol={"0x01":"Bình thường","0x02":"Cảnh báo","0x03":"Khẩn cấp"}[health.pre_eol_info]||"Không có trạng thái dự phòng";
+ $("wearSub").textContent=eol+" · ước tính loại A / B";
+ $("warnings").textContent=(m.warnings||[]).join(" · ");
+ $("readRate").textContent=rate(disk.read_rate);$("writeRate").textContent=rate(disk.write_rate);
+ $("ioTotal").textContent="Từ khi mở control · đọc "+bytes(disk.read_total)+" / ghi "+bytes(disk.write_total);
+ graph(m.history||[]);if(mem.total)ramGraph(m.history||[],mem.total);table(m.processes);
+ $("swap").textContent="Swap hệ thống "+bytes(mem.swap);
+ $("camState").textContent=cam.paused_memory?"Tạm dừng do thiếu RAM":cam.active?"Đang chạy":requested?"Đang khởi động":"Đã tắt";
+ $("viewers").textContent=cam.viewers??0;$("latency").textContent=r.seconds==null?"—":r.seconds+" s";
+ $("stage").textContent=s.state+" · "+s.stage+" · CPU SAM "+s.cores.main.join(", ")+" / FW "+s.cores.firmware+" / Web "+s.cores.control;
+ $("flowCam").className=cam.active&&s.stage==="capture"?"active":"";
+ $("flowSam").className=cam.active&&["model_init","preprocess","inference","publish"].includes(s.stage)?"active":"";
+ $("flowFw").className=f.armed?"active":"";
+ $("fwState").textContent=f.kind?(f.armed?"Cho phép chạy":"Đã ngắt")+" · vị trí "+f.position+" → "+f.target:"Chờ firmware";
+ if(!initialized&&s.box){s.box.forEach((v,i)=>$("b"+i).value=v);initialized=true}
+ if(cam.active&&cam.preview_seq>0&&cam.preview_seq!==lastFrame){
+  const seq=cam.preview_seq,img=$("preview");img.onload=()=>{img.hidden=false;$("placeholder").hidden=true;lastFrame=seq};
+  img.onerror=()=>{img.hidden=true;$("placeholder").hidden=false;lastFrame=-1};
+  img.src="/preview.jpg?viewer="+id+"&v="+seq;
+ }else if(!cam.active){lastFrame=-1;$("preview").removeAttribute("src");$("preview").hidden=true;$("placeholder").hidden=false}
+ $("camText").textContent=cam.paused_memory?"Tạm dừng do thiếu RAM":cam.active?"Đang chờ ảnh xem trước":requested?"Đang khởi động camera":"Camera đã tắt";
+ if($("events").parentElement.open)$("events").textContent=(s.events||[]).slice(-40).map(e=>e.time+" "+e.source+" "+(e.stage||e.kind)).join("\n");
+ if($("log").parentElement.open)$("log").textContent=(s.log||[]).join("\n");
+ $("error").textContent=s.error?"Lỗi gần nhất · "+s.error:"";
+}
+async function refresh(){
+ if(busy||document.hidden||!live)return;busy=true;
+ try{await post("viewer",{id,visible:true});const r=await fetch("/api/status",{cache:"no-store"});if(!r.ok)throw Error(r.status);render(await r.json())}
+ catch(e){$("conn").textContent="Mất kết nối";$("connDot").className="dot bad"}
+ finally{busy=false}
+}
+function leave(){post("viewer",{id,visible:false},true).catch(()=>{})}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)leave();else refresh()});
+window.addEventListener("pagehide",()=>{live=false;leave()});
+window.addEventListener("pageshow",()=>{live=true;refresh()});
+refresh();setInterval(refresh,2000);
+</script>
+</body>
+</html>

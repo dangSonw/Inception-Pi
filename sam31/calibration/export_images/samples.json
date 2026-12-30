@@ -1,0 +1,226 @@
+[
+  {
+    "name": "cal_0015",
+    "split": "cal",
+    "box": [
+      303.24,
+      126.5,
+      395.68,
+      186.16
+    ],
+    "label": "Plastic bottle cap",
+    "image_id": 15,
+    "annotation_id": 49,
+    "url": "https://img.tacodataset.org/thumb/46939252345_640.jpg"
+  },
+  {
+    "name": "cal_0025",
+    "split": "cal",
+    "box": [
+      79.96,
+      220.17,
+      291.73,
+      350.4
+    ],
+    "label": "Other plastic wrapper",
+    "image_id": 25,
+    "annotation_id": 70,
+    "url": "https://img.tacodataset.org/thumb/46939254645_640.jpg"
+  },
+  {
+    "name": "cal_0034",
+    "split": "cal",
+    "box": [
+      38.72,
+      229.58,
+      161.15,
+      401.37
+    ],
+    "label": "Single-use carrier bag",
+    "image_id": 34,
+    "annotation_id": 92,
+    "url": "https://img.tacodataset.org/thumb/46939256875_640.jpg"
+  },
+  {
+    "name": "cal_0097",
+    "split": "cal",
+    "box": [
+      158.43,
+      399.8,
+      277.84,
+      540.2
+    ],
+    "label": "Aluminium foil",
+    "image_id": 97,
+    "annotation_id": 251,
+    "url": "https://img.tacodataset.org/thumb/47066101104_640.jpg"
+  },
+  {
+    "name": "cal_0001",
+    "split": "cal",
+    "box": [
+      0.31,
+      142.74,
+      446.58,
+      617.2
+    ],
+    "label": "Meal carton",
+    "image_id": 1,
+    "annotation_id": 2,
+    "url": "https://img.tacodataset.org/thumb/47803331152_640.jpg"
+  },
+  {
+    "name": "cal_0004",
+    "split": "cal",
+    "box": [
+      173.64,
+      294.86,
+      326.66,
+      399.8
+    ],
+    "label": "Drink can",
+    "image_id": 4,
+    "annotation_id": 10,
+    "url": "https://img.tacodataset.org/thumb/33978199868_640.jpg"
+  },
+  {
+    "name": "cal_0005",
+    "split": "cal",
+    "box": [
+      376.38,
+      14.68,
+      570.97,
+      239.84
+    ],
+    "label": "Food Can",
+    "image_id": 5,
+    "annotation_id": 11,
+    "url": "https://img.tacodataset.org/thumb/33978200068_640.jpg"
+  },
+  {
+    "name": "cal_0006",
+    "split": "cal",
+    "box": [
+      160.83,
+      137.12,
+      272.32,
+      488.51
+    ],
+    "label": "Aerosol",
+    "image_id": 6,
+    "annotation_id": 17,
+    "url": "https://img.tacodataset.org/thumb/47803332212_640.jpg"
+  },
+  {
+    "name": "cal_0007",
+    "split": "cal",
+    "box": [
+      258.0,
+      232.35,
+      402.93,
+      296.37
+    ],
+    "label": "Clear plastic bottle",
+    "image_id": 7,
+    "annotation_id": 18,
+    "url": "https://img.tacodataset.org/thumb/33978202498_640.jpg"
+  },
+  {
+    "name": "cal_0008",
+    "split": "cal",
+    "box": [
+      257.33,
+      173.98,
+      285.13,
+      247.69
+    ],
+    "label": "Clear plastic bottle",
+    "image_id": 8,
+    "annotation_id": 20,
+    "url": "https://img.tacodataset.org/thumb/47803335992_640.jpg"
+  },
+  {
+    "name": "cal_0009",
+    "split": "cal",
+    "box": [
+      227.98,
+      39.36,
+      313.86,
+      229.58
+    ],
+    "label": "Food Can",
+    "image_id": 9,
+    "annotation_id": 21,
+    "url": "https://img.tacodataset.org/thumb/47855505601_640.jpg"
+  },
+  {
+    "name": "cal_0010",
+    "split": "cal",
+    "box": [
+      118.36,
+      352.02,
+      251.09,
+      451.34
+    ],
+    "label": "Glass bottle",
+    "image_id": 10,
+    "annotation_id": 24,
+    "url": "https://img.tacodataset.org/thumb/40888877173_640.jpg"
+  },
+  {
+    "name": "cal_0013",
+    "split": "cal",
+    "box": [
+      124.29,
+      128.06,
+      478.44,
+      439.79
+    ],
+    "label": "Clear plastic bottle",
+    "image_id": 13,
+    "annotation_id": 42,
+    "url": "https://img.tacodataset.org/thumb/47066067064_640.jpg"
+  },
+  {
+    "name": "cal_0014",
+    "split": "cal",
+    "box": [
+      130.85,
+      2.5,
+      353.52,
+      581.59
+    ],
+    "label": "Other plastic bottle",
+    "image_id": 14,
+    "annotation_id": 46,
+    "url": "https://img.tacodataset.org/thumb/47803337932_640.jpg"
+  },
+  {
+    "name": "cal_0016",
+    "split": "cal",
+    "box": [
+      234.22,
+      76.21,
+      359.77,
+      534.43
+    ],
+    "label": "Aerosol",
+    "image_id": 16,
+    "annotation_id": 50,
+    "url": "https://img.tacodataset.org/thumb/33978204438_640.jpg"
+  },
+  {
+    "name": "cal_0018",
+    "split": "cal",
+    "box": [
+      163.02,
+      364.82,
+      237.97,
+      402.93
+    ],
+    "label": "Drink can",
+    "image_id": 18,
+    "annotation_id": 53,
+    "url": "https://img.tacodataset.org/thumb/40888879023_640.jpg"
+  }
+]

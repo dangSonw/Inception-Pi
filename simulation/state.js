@@ -1,0 +1,34 @@
+export const axes = ['circle_x', 'circle_y', 'circle_z', 'triangle_x', 'triangle_y', 'triangle_z'];
+export const labels = ['X cắt', 'Y cắt', 'Z cắt', 'X gắp', 'Y gắp', 'Z gắp'];
+export const state = {
+  running: true,
+  selected: 0,
+  status: null,
+  connected: false,
+  view: 'machine',
+  position: null,
+  pending: false,
+};
+
+export function ingest(status) {
+  const position = {...status.positions_mm, servo: status.servo_deg};
+  if (!state.position || !state.connected || (!status.moving && status.reason === 'ready')) state.position = position;
+  state.connected = true;
+  state.status = status;
+}
+
+// Interpolate readings between HTTP updates, without inventing additional steps.
+export function interpolate(dt) {
+  const status = state.status;
+  if (!status || !state.connected) return;
+  const blend = 1 - Math.exp(-dt / .088);
+  for (const key of [...axes, 'servo']) {
+    let value = key === 'servo' ? status.servo_deg : status.positions_mm[key];
+    if (status.calibration?.state === 'running' && key !== 'servo') {
+      const progress = status.calibration.positions[axes.indexOf(key)];
+      value = progress * status.config.travel_mm[key.at(-1)];
+    }
+    const delta = value - state.position[key];
+    state.position[key] += Math.abs(delta) < .015 || !status.moving ? delta : delta * blend;
+  }
+}

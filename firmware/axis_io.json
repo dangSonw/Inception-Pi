@@ -1,0 +1,35 @@
+{
+  "axes": {
+    "circle_x":   {"step": null, "dir": null, "steps_per_mm": null},
+    "circle_y":   {"step": null, "dir": null, "steps_per_mm": null},
+    "circle_z":   {"step": null, "dir": null, "steps_per_mm": null},
+    "triangle_x": {"step": null, "dir": null, "steps_per_mm": null},
+    "triangle_y": {"step": null, "dir": null, "steps_per_mm": null},
+    "triangle_z": {"step": null, "dir": null, "steps_per_mm": null}
+  },
+  "inputs": {
+    "estop": null,
+    "collision": null,
+    "x_reference": null,
+    "circle_x_min": null,
+    "triangle_x_max": null,
+    "circle_y_min": null,
+    "circle_y_max": null,
+    "triangle_y_min": null,
+    "triangle_y_max": null,
+    "circle_z_min": null,
+    "circle_z_max": null,
+    "triangle_z_min": null,
+    "triangle_z_max": null
+  },
+  "enable": null,
+  "seek_cap_mm": {"x": null, "y": null, "z": null},
+  "reference_gap_mm": null,
+  "collision_gap_mm": null,
+  "clearance_mm": 3,
+  "search_mm_s": 8,
+  "latch_mm_s": 1,
+  "accel_mm_s2": 35,
+  "repeat_mm": 0.4,
+  "axis_timeout_s": 600
+}

@@ -1,0 +1,296 @@
+"""End-to-end test of C firmware pulses, socket feedback and HTTP controls."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+HERE = Path(__file__).resolve().parent
+
+
+class Integration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix='simulation-test-')
+        root = Path(cls.temp.name)
+        shutil.copytree(HERE, root / 'simulation', ignore=shutil.ignore_patterns('__pycache__'))
+        (root / 'control').mkdir()
+        for name in ('control/supervisor.py', 'metrics.py', 'protocol.py', 'memory_guard.py'):
+            shutil.copy2(HERE.parent / name, root / name)
+        (root / 'firmware').mkdir()
+        shutil.copy2(HERE.parent / 'firmware/simulation.c', root / 'firmware/simulation.c')
+        shutil.copy2(HERE.parent / 'firmware/main.c', root / 'firmware/main.c')
+        config = json.loads((root / 'simulation/config.json').read_text())
+        config.update({'travel_mm': {'x': 30, 'y': 20, 'z': 10},
+                       'steps_per_mm': {'x': 1, 'y': 1, 'z': 1},
+                       'collision_gap_mm': 4, 'initial_mm': [1, 10, 1, 5, 10, 1],
+                       'step_interval_ms': 15, 'cutter_ms': 240, 'auto_demo': False})
+        cls.root = root
+        (root / 'simulation/config.json').write_text(json.dumps(config))
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]
+        cls.base = f'http://127.0.0.1:{port}'
+        cls.proc = subprocess.Popen(['python3', str(root / 'simulation/main.py')],
+                                    env={**os.environ, 'SIM_PORT': str(port)},
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for _ in range(100):
+            if cls.proc.poll() is not None:
+                raise RuntimeError(cls.proc.stdout.read())
+            try:
+                html = urlopen(cls.base + '/', timeout=.2).read().decode()
+                cls.token = re.search(r"window.SIM_TOKEN='([^']+)'", html).group(1)
+                status = cls.status()
+                if status['connected'] and status['workers']['vision']['state'] == 'ready':
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(.05)
+        else:
+            raise RuntimeError('Simulation startup timed out')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate(); cls.proc.wait(timeout=5); cls.proc.stdout.close(); cls.temp.cleanup()
+
+    @classmethod
+    def status(cls):
+        return json.load(urlopen(cls.base + '/api/status', timeout=2))
+
+    def action(self, **data):
+        request = Request(self.base + '/api/action', data=json.dumps(data).encode(),
+                          headers={'Content-Type': 'application/json', 'X-Simulation-Token': self.token})
+        return json.load(urlopen(request, timeout=2))
+
+    def setUp(self):
+        self.action(action='reset')
+        self.idle()
+
+    def idle(self):
+        for _ in range(100):
+            state = self.status()
+            if not state['moving']:
+                return state
+            time.sleep(.025)
+        self.fail('Movement did not finish')
+
+    def move(self, axis, delta):
+        self.action(action='move', axis=axis, delta=delta)
+        return self.idle()
+
+    def test_01_socket_motion_limits_and_stop(self):
+        s = self.status()
+        self.assertEqual(len(s['switches']), 13)
+        self.assertTrue(s['switches']['collision'])
+        s = self.move('circle_x', 1)
+        self.assertEqual(s['reason'], 'collision')
+        self.assertEqual(s['positions_mm']['circle_x'], 1)
+        s = self.move('triangle_x', -1)
+        self.assertEqual(s['reason'], 'collision')
+        self.assertEqual(s['positions_mm']['triangle_x'], 5)
+        s = self.move('triangle_x', 5)
+        self.assertEqual(s['positions_mm']['triangle_x'], 10)
+        self.assertFalse(s['switches']['collision'])
+        for axis in ['circle_x', 'circle_y', 'circle_z', 'triangle_x', 'triangle_y', 'triangle_z']:
+            before = self.status()['positions_mm'][axis]
+            s = self.move(axis, 1)
+            self.assertEqual(s['positions_mm'][axis], before + 1, axis)
+            self.assertGreaterEqual(s['pulses'][axis], 1)
+        s = self.move('circle_z', -10)
+        self.assertEqual(s['positions_mm']['circle_z'], 0)
+        self.assertTrue(s['switches']['circle_z_min'])
+        self.assertEqual(s['reason'], 'limit')
+        s = self.move('circle_z', 20)
+        self.assertEqual(s['positions_mm']['circle_z'], 10)
+        self.assertTrue(s['switches']['circle_z_max'])
+        self.assertEqual(s['reason'], 'limit')
+        self.action(action='move', axis='triangle_y', delta=-10)
+        time.sleep(.04)
+        self.action(action='stop')
+        s = self.idle()
+        self.assertEqual(s['reason'], 'stopped')
+        self.assertGreater(s['positions_mm']['triangle_y'], 1)
+        stopped = s['positions_mm']['triangle_y']
+        time.sleep(.1)
+        self.assertEqual(self.status()['positions_mm']['triangle_y'], stopped)
+
+    def test_02_reject_untrusted_and_invalid_control(self):
+        data = json.dumps({'action': 'move', 'axis': 'circle_x', 'delta': 1}).encode()
+        request = Request(self.base + '/api/action', data=data, headers={'Content-Type': 'application/json'})
+        with self.assertRaises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+        with self.assertRaises(HTTPError) as error:
+            self.action(action='move', axis='circle_x', delta=101)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+
+    def wait_for(self, predicate, timeout=5):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            s = self.status()
+            if predicate(s):
+                return s
+            time.sleep(.025)
+        self.fail(str((s['cycle'], s['reason'], s['workers'], s['events'][-4:])))
+
+    def test_03_manual_tools_and_switches(self):
+        self.action(action='cut')
+        self.wait_for(lambda s: s['dc_on'])
+        self.action(action='stop')
+        self.assertFalse(self.idle()['dc_on'])
+        self.action(action='cut')
+        self.wait_for(lambda s: s['dc_on'])
+        self.assertFalse(self.idle()['dc_on'])
+        self.action(action='servo', state='closed')
+        self.assertEqual(self.idle()['servo_deg'], 85)
+        self.action(action='servo', state='open')
+        self.assertEqual(self.idle()['servo_deg'], 20)
+        self.action(action='switch', name='circle_y_max', enabled=True)
+        blocked = self.move('circle_y', 1)
+        self.assertEqual(blocked['reason'], 'limit')
+        self.assertEqual(blocked['pulses']['circle_y'], 0)
+        self.assertEqual(self.move('circle_y', -1)['positions_mm']['circle_y'], 9)
+        self.action(action='switch', name='circle_y_max', enabled=False)
+        self.action(action='pulse', axis='circle_y', delta=1)
+        self.assertEqual(self.idle()['positions_mm']['circle_y'], 10)
+
+    def test_04_step_through_and_resume(self):
+        self.action(action='step', bin=3)
+        for i in range(4):
+            s = self.wait_for(lambda s: s['cycle']['phase'] == 'paused')
+            self.assertEqual(s['cycle']['index'], i)
+            if i < 3:
+                self.action(action='step')
+        self.assertTrue(s['piece']['cut'])
+        self.assertFalse(s['dc_on'])
+        self.action(action='cycle')
+        held = self.wait_for(lambda s: s['piece']['state'] == 'held')
+        self.assertEqual(held['servo_deg'], 85)
+        end = self.wait_for(lambda s: s['cycle']['phase'] == 'done')
+        self.assertEqual(end['counts'], [0, 0, 1])
+        self.assertEqual(end['piece']['state'], 'bin')
+        self.assertEqual(end['servo_deg'], 20)
+        self.assertTrue(all(end['pulses'].values()))
+        self.assertFalse((self.root / '.run/fw.sock').exists())
+
+    def test_05_cycle_limit_stop_and_manual_override(self):
+        self.action(action='switch', name='circle_x_max', enabled=True)
+        self.action(action='cycle')
+        s = self.wait_for(lambda s: s['cycle']['phase'] == 'aborted')
+        self.assertEqual(s['reason'], 'limit')
+        self.assertFalse(s['dc_on'])
+        self.action(action='switch', name='circle_x_max', enabled=False)
+        self.action(action='cycle')
+        self.wait_for(lambda s: s['dc_on'])
+        with self.assertRaises(HTTPError) as error:
+            self.action(action='move', axis='circle_x', delta=1)
+        error.exception.close()
+        self.action(action='stop')
+        s = self.idle()
+        self.assertFalse(s['dc_on'])
+        self.assertEqual(s['counts'], [0, 0, 0])
+        self.assertEqual(s['cycle']['phase'], 'aborted')
+        self.assertEqual(self.move('circle_z', -1)['reason'], 'done')
+
+    def test_06_isolated_restarts_and_crashes(self):
+        for name, other in [('vision', 'io'), ('io', 'vision')]:
+            for crash in (False, True):
+                workers = self.status()['workers']
+                old = workers[name]['pid']
+                self.assertEqual(workers['control']['pid'], self.proc.pid)
+                self.assertEqual(os.sched_getaffinity(old), set(workers[name]['cores']))
+                self.action(action='cut')
+                self.wait_for(lambda s: s['dc_on'])
+                if crash:
+                    # Only terminate a verified child of this temporary test process.
+                    status = Path(f'/proc/{old}/status').read_text()
+                    self.assertIn(f'PPid:\t{self.proc.pid}\n', status)
+                    os.kill(old, signal.SIGKILL)
+                else:
+                    self.action(action='reset_' + name)
+                s = self.wait_for(lambda s: s['workers'][name]['pid'] != old and
+                                  s['workers'][name]['state'] == 'ready' and not s['moving'])
+                self.assertFalse(s['dc_on'])
+                self.assertEqual(s['workers'][other]['pid'], workers[other]['pid'])
+                self.assertEqual(s['workers'][name]['restarts'], workers[name]['restarts'] + 1)
+                self.assertEqual(self.move('circle_y', 1)['reason'], 'done')
+
+    def test_07_reset_mid_move(self):
+        initial = self.status()
+        self.action(action='seek', axis='triangle_x', delta=1)
+        self.wait_for(lambda s: s['pulses']['triangle_x'] >= 2)
+        self.action(action='reset')
+        s = self.idle()
+        self.assertEqual(s['positions_mm'], initial['positions_mm'])
+        self.assertEqual(s['pulses'], initial['pulses'])
+        self.assertEqual(s['workers']['io']['pid'], initial['workers']['io']['pid'])
+        self.assertEqual(s['reason'], 'ready')
+
+    def test_08_all_destinations(self):
+        for dest in (1, 2, 3):
+            self.action(action='cycle', bin=dest)
+            s = self.wait_for(lambda s: s['cycle']['phase'] == 'done')
+            self.assertEqual(s['counts'], [int(i <= dest) for i in (1, 2, 3)])
+            self.assertEqual(s['piece']['bin'], dest)
+            self.assertTrue(s['piece']['cut'])
+            self.assertFalse(s['moving'])
+
+    def test_09_cut_stops_on_z_switch(self):
+        self.action(action='cycle')
+        start = self.wait_for(lambda s: s['dc_on'])
+        self.assertEqual(start['operation'], 'plunge')
+        self.action(action='switch', name='circle_z_max', enabled=True)
+        end = self.wait_for(lambda s: s['cycle']['phase'] == 'aborted')
+        self.assertFalse(end['dc_on'])
+        self.assertFalse(end['piece']['cut'])
+        self.assertEqual(end['reason'], 'limit')
+        self.assertLess(end['positions_mm']['circle_z'], start['layout']['cut_z'])
+        self.assertEqual(self.move('circle_z', -1)['reason'], 'done')
+
+    def test_10_frozen_firmware_watchdog(self):
+        before = self.status()
+        pid = before['workers']['io']['pid']
+        self.assertIn(f'PPid:\t{self.proc.pid}\n', Path(f'/proc/{pid}/status').read_text())
+        self.action(action='seek', axis='triangle_x', delta=1)
+        self.wait_for(lambda s: s['pulses']['triangle_x'] > 0)
+        os.kill(pid, signal.SIGSTOP)
+        stopped = self.status()
+        recovered = self.wait_for(lambda s: s['workers']['io']['pid'] != pid and s['connected'], 9)
+        self.assertFalse(recovered['moving'])
+        self.assertFalse(recovered['dc_on'])
+        self.assertEqual(recovered['workers']['vision']['pid'], before['workers']['vision']['pid'])
+        self.assertEqual(recovered['positions_mm'], stopped['positions_mm'])
+        self.assertEqual(self.move('triangle_x', 1)['reason'], 'done')
+
+    def test_11_cancel_scan_and_reject_stale_result(self):
+        self.action(action='cycle')
+        self.wait_for(lambda s: s['scanning'])
+        self.action(action='stop')
+        s = self.wait_for(lambda s: not s['scanning'])
+        self.assertIsNone(s['vision'])
+        self.assertEqual(s['cycle']['phase'], 'aborted')
+        self.assertFalse(s['moving'])
+        self.assertFalse(any(s['pulses'].values()))
+
+    def test_12_concurrent_move_and_reset(self):
+        self.action(action='move', axis='triangle_x', delta=20)
+        with self.assertRaises(HTTPError) as error:
+            self.action(action='move', axis='circle_y', delta=1)
+        error.exception.close()
+        self.action(action='reset_io')
+        s = self.wait_for(lambda s: s['connected'] and not s['moving'])
+        self.assertEqual(s['pulses']['circle_y'], 0)
+        self.assertEqual(self.move('circle_y', 1)['reason'], 'done')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

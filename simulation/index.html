@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi Control · Mô phỏng phân loại rác</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="icon" href="data:,">
+  <script>window.SIM_TOKEN='__TOKEN__';</script>
+  <script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><i class="logo" aria-hidden="true"><i></i></i>Pi Control</div>
+    <h1>Máy phân loại rác</h1>
+    <span class="mode">Mô phỏng I/O</span>
+    <span id="connection" class="connection"><i class="led"></i><span>Đang kết nối</span></span>
+    <button id="stop" disabled><i aria-hidden="true"></i>Dừng <kbd>Esc</kbd></button>
+  </header>
+  <main>
+    <section class="workstation" aria-label="Mô phỏng">
+      <div id="view">
+        <div class="views floating" aria-label="Góc nhìn">
+          <button data-view="machine" aria-pressed="true">Toàn cảnh</button>
+          <button data-view="top" aria-pressed="false">Từ trên</button>
+          <button data-view="head" aria-pressed="false">Cụm Z</button>
+          <button data-view="drive" aria-pressed="false">Đai Y</button>
+          <button data-view="cut" aria-pressed="false">Dao cắt</button>
+          <button data-view="grip" aria-pressed="false">Tay gắp</button>
+        </div>
+        <label class="fixture floating"><input id="fixture" type="checkbox">Dao, kẹp và thùng mô phỏng</label>
+        <div class="zoom floating">
+          <button data-zoom="0.8" aria-label="Phóng to">+</button>
+          <button data-zoom="1.25" aria-label="Thu nhỏ">−</button>
+        </div>
+        <div id="loading">Đang tải mô hình 3D…</div>
+        <div id="alert" role="alert" hidden></div>
+        <div class="totals floating" id="counts" aria-label="Số vật đã thả"></div>
+        <div class="gap floating" id="gap" title="Khoảng cách giữa hai dầm">ΔX <b>—</b> mm</div>
+      </div>
+      <section class="cycle" aria-label="Điều khiển chu trình">
+        <div class="cycle-head">
+          <div class="cycle-title"><h2>Chu trình</h2><span id="phase" role="status">Đang chờ</span></div>
+          <div class="cycle-actions">
+            <select id="source" aria-label="Nguồn tọa độ">
+              <option value="fixture">Tọa độ mẫu</option>
+              <option id="samOption" value="sam">Ảnh SAM · NPU</option>
+            </select>
+            <select id="bin" aria-label="Thùng đích">
+              <option value="1">Thùng 1</option>
+              <option value="2" selected>Thùng 2</option>
+              <option value="3">Thùng 3</option>
+            </select>
+            <button id="step" disabled>Từng bước</button>
+            <button id="run" class="primary" disabled><i class="play"></i><span>Chạy 1 lượt</span></button>
+          </div>
+        </div>
+        <ol id="stages"></ol>
+      </section>
+    </section>
+    <aside>
+      <nav aria-label="Bảng vận hành">
+        <button data-pane="jog" aria-pressed="true">Điều khiển</button>
+        <button data-pane="inputs" aria-pressed="false">Công tắc <b id="lit">0</b></button>
+        <button data-pane="calib" aria-pressed="false">Hiệu chuẩn</button>
+        <button data-pane="system" aria-pressed="false">Giám sát</button>
+      </nav>
+      <div class="panels">
+        <section id="jog">
+          <div class="section-title"><h2>Động cơ bước</h2><span id="motion">—</span></div>
+          <div class="axes">
+            <div class="axis-row labels"><span>Trục</span><span>Vị trí <small>mm</small></span><span>STEP</span><span>DIR</span></div>
+            <div id="axes"></div>
+          </div>
+          <div class="section-title"><h2 id="axisName">Dịch X cắt</h2><span id="range"></span></div>
+          <div id="jogButtons" class="jog-buttons"></div>
+          <div class="tool-row">
+            <div><h3>Dao DC</h3><span id="dc">—</span></div>
+            <button id="cut" disabled>Quay dao</button>
+          </div>
+          <div class="tool-row">
+            <div><h3>Servo gắp</h3><span id="angle">—</span></div>
+            <div class="pair"><button id="openGrip" disabled>Mở</button><button id="closeGrip" disabled>Đóng</button></div>
+          </div>
+          <button id="reset" disabled><span aria-hidden="true">↺</span> Đặt lại mô hình</button>
+        </section>
+        <section id="inputs" hidden>
+          <div class="section-title"><h2>Giới hạn hành trình</h2><span id="switchCount">0 / 13</span></div>
+          <p>Bấm MIN hoặc MAX để ép tín hiệu ON. Bấm lại để bỏ ép. Công tắc đã chạm vẫn tác động.</p>
+          <div class="input-row labels"><span>Trục</span><span>MIN</span><span>MAX</span></div>
+          <div id="switches"></div>
+          <button id="collision" class="switch" disabled></button>
+          <div class="section-title"><h3 id="seekLabel">Tìm giới hạn</h3><span id="minGap"></span></div>
+          <select id="seekAxis" aria-label="Trục tìm giới hạn"></select>
+          <div class="pair seek">
+            <button id="seekMin" disabled>Về MIN</button>
+            <button id="seekMax" disabled>Tới MAX</button>
+          </div>
+          <p id="inputHint"></p>
+        </section>
+        <section id="calib" hidden>
+          <div class="section-title"><h2>Cảm biến mô phỏng</h2><span id="calState" role="status"></span></div>
+          <p>Đặt khoảng cách hai mốc ngoài, tính bằng mm. Mỗi đầu lùi 3 mm sau khi chạm công tắc.</p>
+          <form id="calForm">
+            <div class="distances">
+              <label>X<input id="spanX" type="number" min="506" max="3606" step="0.2" required></label>
+              <label>Y<input id="spanY" type="number" min="286" max="2006" step="0.2" required></label>
+              <label>Z<input id="spanZ" type="number" min="91" max="456" step="0.2" required></label>
+            </div>
+            <button class="primary" id="measure" type="submit" disabled>Đo 6 trục</button>
+          </form>
+          <progress id="calProgress" max="12" value="0"></progress>
+          <p id="calStep" role="status"></p>
+          <div class="section-title"><h3>Hành trình làm việc</h3><small>mm</small></div>
+          <table><thead><tr><th>Trục</th><th>Hiện tại</th><th>Đo được</th><th>Lệch lặp</th></tr></thead><tbody id="calRows"></tbody></table>
+          <button id="applyCal" disabled>Áp dụng và đặt lại mô hình</button>
+          <button id="restoreCal" disabled>Khôi phục kích thước ban đầu</button>
+          <div class="section-title"><h3>Kết quả từ máy thật</h3></div>
+          <p id="actualInfo"></p>
+          <button id="readCal" hidden>Áp dụng số đo từ Pi</button>
+        </section>
+        <section id="system" hidden>
+          <div class="section-title"><h2>Orange Pi 4 Pro</h2><span id="memory"></span></div>
+          <div id="workers"></div>
+          <div class="section-title"><h3>Ảnh mẫu SAM 3.1</h3><button id="scan" disabled>Thử NPU</button></div>
+          <p id="visionText"></p>
+          <img id="preview" alt="Vùng SAM tách từ ảnh mẫu" hidden>
+          <div class="section-title"><h3>Nhật ký</h3><span id="models"></span></div>
+          <ol id="events" aria-live="off"></ol>
+        </section>
+      </div>
+      <div id="lastEvent"><i class="led"></i><span>Đang chờ dữ liệu từ Pi</span></div>
+    </aside>
+  </main>
+</body>
+</html>
