@@ -8,3 +8,6 @@ __pycache__/
 *.before-simulation
 /firmware/main
 /control/network.json
+
+/sam31/text-npu/
+/sam31/semantic-npu/

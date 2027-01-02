@@ -69,6 +69,7 @@ class Calibrator:
         self.index = 0
         self.stage = "Chờ"
         self.finished = 0
+        self.homed = set()
 
     def inputs(self):
         if time.monotonic() >= self.deadline:
@@ -152,11 +153,13 @@ class Calibrator:
     def run(self):
         self.result = None
         self.finished = 0
+        self.homed.clear()
         # Retract Z first. Park the two X bridges at opposite outer stops.
         for i in ORDER:
             self.begin_axis(i)
             self.touch(True)
             self.pos[i] = 0
+            self.homed.add(i)
             self.finished += 1
         rows = {}
         for i in (0, 3, 1, 4, 2, 5):
@@ -197,8 +200,24 @@ class Calibrator:
         length = self.result["travel_mm"][name[-1]]
         positive(mm, 0, length, name)
         target = math.floor((length-mm if i == 3 else mm) * self.scale[i] + 1e-8)
-        if i == 3:
-            target = -target
+        try:
+            self.move_steps(i, -target if i == 3 else target)
+        except Fault:
+            self.result = None
+            raise
+
+    def move_steps(self, i, target):
+        if self.result is None:
+            raise Fault("Cần dò lại gốc")
+        length = self.result["travel_mm"][AXES[i][-1]]
+        maximum = math.floor(length * self.scale[i] + 1e-8)
+        if not (-maximum <= target <= 0 if i == 3 else 0 <= target <= maximum):
+            raise Fault("Đích ngoài hành trình đã đo")
+        if i in (0, 3):
+            left = (target if i == 0 else self.pos[0])/self.scale[0]
+            right = length + (target if i == 3 else self.pos[3])/self.scale[3]
+            if right-left <= self.reference:
+                raise Fault("Đích vi phạm khoảng cách hai dầm")
         delta = target - self.pos[i]
         direction = 1 if delta > 0 else -1
         try:

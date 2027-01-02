@@ -1,4 +1,5 @@
-import {state, axes, labels} from './state.js';
+import {activeStates, state, axes, labels} from './state.js';
+import {owner, updateCommissioning} from './commissioning.js';
 
 const byId = id => document.getElementById(id);
 const set = (node, value) => {
@@ -12,7 +13,7 @@ const axisRows = [], jogButtons = [], switches = new Map(), workers = new Map();
 const workerNames = {control:'Web giám sát', io:'Firmware I/O ảo', vision:'Thị giác'};
 const workerStages = {starting:'Khởi động', ready:'Sẵn sàng', offline:'Đang kết nối lại',
   scanning:'Đọc dữ liệu', image:'Đọc ảnh', model_init:'Nạp mô hình', fixture:'Đọc mẫu',
-  inference:'Suy luận NPU', publish:'Tạo mặt nạ'};
+  capture:'Đang chụp USB', inference:'Đang chạy SAM trên NPU', text_inference:'Đang chạy SAM văn bản', publish:'Xử lý ảnh'};
 const causes = {limit:'Đã chạm công tắc hành trình', collision:'Đã chặn hai dầm tiến sát nhau',
   disconnected:'Đang kết nối lại tiến trình', error:'Chu trình gặp lỗi'};
 let lastLog = 0;
@@ -110,14 +111,22 @@ export function initUI(send) {
   byId('cut').onclick = () => send({action:'cut'});
   byId('openGrip').onclick = () => send({action:'servo', state:'open'});
   byId('closeGrip').onclick = () => send({action:'servo', state:'closed'});
-  byId('scan').onclick = () => send({action:'scan'});
+  byId('scan').onclick = () => send({action:'scan', source:'auto'});
+  byId('scanText').onclick = () => send({action:'scan', source:'text', ...textOptions()});
+  byId('samFillHoles').onchange = event => {
+    byId('samMaxHole').disabled = !event.target.checked;
+    byId('samHoleHelp').hidden = !event.target.checked;
+  };
   const stop = () => send({action:'stop'});
   byId('stop').onclick = stop;
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.repeat && state.connected) stop();
+    if (event.key === 'Escape' && !event.repeat) stop();
   });
   byId('reset').onclick = () => send({action:'reset'});
-  const cycle = action => send({action, bin:Number(byId('bin').value), source:byId('source').value});
+  const cycle = action => {
+    const source = byId('source').value;
+    send({action, bin:Number(byId('bin').value), source, ...(source === 'text' ? textOptions() : {})});
+  };
   byId('step').onclick = () => cycle('step');
   byId('run').onclick = () => cycle(state.status.cycle.phase === 'running' ? 'pause' : 'cycle');
   byId('source').onchange = update;
@@ -167,7 +176,10 @@ function cycleUI(status, busy, ready) {
     if (running || paused) el.value = c[id];
   }
   byId('samOption').disabled = !status.sam_available;
-  const valid = (status.sam_available || byId('source').value === 'fixture') &&
+  byId('samTextOption').disabled = !status.text_available;
+  const source = byId('source').value;
+  const valid = (source !== 'sam' || status.sam_available) &&
+                (source !== 'text' || status.text_available) &&
                 status.workers.vision.state === 'ready' && status.piece.state !== 'held';
   const canStart = ready && !busy && (paused || valid);
   byId('step').disabled = !canStart;
@@ -178,52 +190,70 @@ function cycleUI(status, busy, ready) {
   set(play.nextSibling, running ? (c.single ? 'Đang chạy' : 'Dừng sau bước') : paused ? 'Chạy tiếp' : 'Chạy 1 lượt');
 }
 
-function updateAxes(s, canJog) {
+function textOptions() {
+  const fill = byId('samFillHoles').checked;
+  return {
+    prompts: byId('samPrompts').value.split(/[,\n]+/).map(s => s.trim()).filter(Boolean),
+    conf: byId('samConf').valueAsNumber,
+    text_camera: byId('samTextCamera').value,
+    fill_holes: fill,
+    max_hole_area: fill ? byId('samMaxHole').valueAsNumber : 1024,
+  };
+}
+
+function updateAxes(s, canJog, session) {
   const idx = state.selected;
   const kind = axes[idx].slice(-1);
-  put('range', '0–' + s.config.travel_mm[kind] + ' mm · ' + s.config.steps_per_mm[kind] + ' xung/mm');
+  const max = session ? session.report?.travel_mm[kind] : s.config.travel_mm[kind];
+  const scale = session ? session.report?.axes[axes[idx]]?.steps_per_mm :
+    s.config.axis_steps_per_mm?.[axes[idx]] ?? s.config.steps_per_mm[kind];
+  put('range', max == null ? 'Chờ số đo' : '0–' + max + ' mm · ' + scale + ' xung/mm');
   const operation = {move:labels[s.axis] + ' ' + sign(s.direction), cut:'Đang cắt', plunge:'Cắt · Z+',
-                     servo:'Xoay servo', stop:'Đang dừng', scan:'Đọc mẫu'};
-  put('motion', !state.connected || !s.connected ? 'Mất kết nối' :
+                     servo:'Xoay servo', stop:'Đang dừng', scan:workerStages[s.workers.vision.state] || 'Đọc ảnh'};
+  put('motion', !state.connected || !s.connected ? 'Mất kết nối' : session ? 'Hiệu chuẩn' :
       s.calibration?.state === 'running' ? 'Đo ' + s.calibration.axis : operation[s.operation] || (s.reason === 'stopped' ? 'Đã dừng' : 'Đứng yên'));
   axisRows.forEach((node, i) => {
     const key = axes[i];
     node.classList.toggle('motion', ['move','plunge'].includes(s.operation) && s.axis === i);
-    set(node.children[1], s.positions_mm[key].toFixed(1));
-    set(node.children[2], s.pulses[key]);
-    set(node.children[3], s.directions[key] ? sign(s.directions[key]) : '·');
+    const position = session ? session.positions[key] : s.positions_mm[key];
+    const direction = (session || s).directions[key];
+    set(node.children[1], position?.toFixed(1) ?? '—');
+    set(node.children[2], (session || s).pulses[key]);
+    set(node.children[3], direction ? sign(direction) : '·');
   });
   for (const btn of jogButtons) btn.disabled = !canJog;
   const duration = String(s.config.cutter_ms / 1000).replace('.', ',');
   put('cut', 'Quay ' + duration + ' s');
-  put('dc', s.dc_on ? 'Đang quay' : 'Tắt');
+  put('dc', session ? '—' : s.dc_on ? 'Đang quay' : 'Tắt');
   byId('dc').classList.toggle('on', s.dc_on);
   byId('cut').disabled = !canJog;
   const opened = s.servo_deg === s.config.servo_open_deg;
   const closed = s.servo_deg === s.config.servo_closed_deg;
-  put('angle', angleText(s.servo_deg) + (opened ? ' · Mở' : closed ? ' · Đóng' : ''));
+  put('angle', session ? '—' : angleText(s.servo_deg) + (opened ? ' · Mở' : closed ? ' · Đóng' : ''));
   pressed(byId('openGrip'), opened);
   pressed(byId('closeGrip'), closed);
   byId('openGrip').disabled = !canJog || opened;
   byId('closeGrip').disabled = !canJog || closed;
 }
 
-function updateSwitches(s, canJog) {
-  const onCount = Object.values(s.switches).filter(Boolean).length;
+function updateSwitches(s, canJog, session) {
+  const signals = session ? session.signals : s.switches;
+  const onCount = Object.values(signals).filter(Boolean).length;
   put('lit', onCount);
   byId('lit').classList.toggle('active', onCount > 0);
-  put('switchCount', onCount + ' / 13');
+  put('switchCount', onCount + ' / ' + Object.keys(signals).length);
   for (const [name, btn] of switches) {
-    const on = s.switches[name], forced = s.forced.includes(name);
-    btn.classList.toggle('on', on);
+    const input = session && ['circle_x_max','triangle_x_min'].includes(name) ? 'x_reference' : name;
+    const on = signals[input], forced = !session && s.forced.includes(name);
+    btn.classList.toggle('on', !!on);
     pressed(btn, forced);
-    btn.disabled = !state.connected || state.pending || s.calibration?.state === 'running';
+    btn.disabled = !!session || !state.connected || state.pending || s.calibration?.state === 'running';
     const prefix = name === 'collision' ? 'Chống va chạm · ' : '';
-    set(btn.lastChild, prefix + (forced ? 'Ép ON' : on ? 'ON' : 'OFF'));
+    set(btn.lastChild, prefix + (forced ? 'Ép ON' : on == null ? '—' : on ? 'ON' : 'OFF'));
   }
   put('minGap', 'ΔX ≥ ' + s.config.collision_gap_mm + ' mm');
   byId('seekMin').disabled = byId('seekMax').disabled = !canJog;
-  put('inputHint', s.forced.length ? 'Đang ép ' + s.forced.length + ' tín hiệu.' :
+  put('inputHint', session ? 'Tín hiệu từ phiên hiệu chuẩn đang mở.' : s.forced.length ? 'Đang ép ' + s.forced.length + ' tín hiệu.' :
     'Trục dừng tại công tắc hoặc khi hai dầm đạt khoảng cách tối thiểu.');
 }
 
@@ -236,7 +266,7 @@ function initCalibration(send) {
   };
   byId('applyCal').onclick = () => send({action:'use_trial'});
   byId('restoreCal').onclick = () => send({action:'restore_dimensions'});
-  byId('readCal').onclick = () => send({action:'use_hardware'});
+  byId('readCal').onclick = () => send({action:'use_hardware', owner});
   for (const label of labels) {
     const tr = byId('calRows').insertRow();
     tr.insertCell().textContent = label;
@@ -276,7 +306,9 @@ function updateCalibration(s, canJog) {
   byId('applyCal').disabled = disable || !c?.report;
   byId('restoreCal').disabled = disable || !s.has_profile;
   byId('readCal').hidden = !s.has_hardware_measurement;
-  byId('readCal').disabled = disable;
+  const realReady = s.commissioning?.mode === 'gpio' && s.commissioning.state === 'ready';
+  byId('readCal').disabled = disable && !realReady;
+  put('readCal', realReady ? 'Kết thúc thử và đồng bộ mô hình' : 'Áp dụng số đo từ Pi');
   put('actualInfo', s.has_hardware_measurement ? 'Đã có số đo GPIO trên Pi. Có thể dùng để cập nhật mô hình.' :
       'Chưa có số đo GPIO. Chạy hiệu chuẩn tại máy sau khi khai báo chân và hệ số xung/mm.');
 }
@@ -298,21 +330,47 @@ function updateSystem(s) {
     if (name !== 'control') row.lastChild.disabled = !state.connected || state.pending || !w.pid;
   }
   byId('scan').disabled = !state.connected || state.pending || s.moving || s.scanning ||
-    !s.sam_available || s.cycle.phase === 'paused' || s.workers.vision.state !== 'ready';
+    activeStates.includes(s.commissioning?.state) || s.cycle.phase === 'paused' || s.workers.vision.state !== 'ready';
+  byId('scanText').disabled = byId('scan').disabled || !s.text_available;
   const v = s.vision;
-  let text = s.sam_available ? 'SAM tách vật trên ảnh có sẵn. Bạn chọn thùng đích ở thanh chu trình.' :
-    'Cần NPU, ảnh mẫu, mô hình SAM và đủ RAM để chạy.';
+  let text = 'Chưa có ảnh';
   if (s.scanning) text = workerStages[s.workers.vision.state] || 'Đang xử lý…';
   else if (s.workers.vision.error) text = s.workers.vision.error;
-  else if (v?.source === 'sam') {
-    text = 'Nhãn mẫu “' + v.label + '” · ' + v.seconds + ' s · ' + v.pixels + ' px · Tâm (' + v.cx + ', ' + v.cy + ')';
+  else if (v?.source === 'fixture') text = 'Tọa độ mẫu';
+  else if (v) {
+    const camera = {usb:'Camera USB', virtual:'Camera ảo', sample:'Ảnh mẫu'}[v.camera] || 'Ảnh mẫu';
+    const model = v.model_size ? ` ${v.model_size} px` : '';
+    const engine = v.processor === 'simulation' ? 'Mô phỏng' : `${v.processor.toUpperCase()}${model} · ${v.seconds} s`;
+    const center = v.pixels ? `${v.pixels} px · Tâm (${v.cx}, ${v.cy})` : '';
+    const confidence = v.source === 'text' ? 'Ngưỡng ' + v.conf : '';
+    const miss = v.source === 'text' && !v.pixels ? 'Không có mặt nạ đạt ngưỡng' : '';
+    const objects = v.source === 'text' ? `${v.detections?.length || 0} mặt nạ` : v.label;
+    text = [camera, `${v.width} × ${v.height}`, engine, objects, confidence, v.source === 'text' ? '' : center, miss, ...(v.fallback || [])]
+      .filter(Boolean).join(' · ');
   }
   put('visionText', text);
   const preview = byId('preview');
-  preview.hidden = !(s.preview_id && v?.source === 'sam');
+  preview.hidden = !(s.preview_id && v && v.source !== 'fixture');
   if (!preview.hidden && preview.dataset.seq !== String(s.preview_id)) {
     preview.src = './preview.jpg?v=' + s.preview_id;
     preview.dataset.seq = s.preview_id;
+  }
+  const masks = byId('samMasks');
+  const detections = !s.scanning && v?.source === 'text' ? (v.detections || []) : [];
+  masks.hidden = !detections.length;
+  const key = JSON.stringify(detections);
+  if (masks.dataset.key !== key) {
+    masks.dataset.key = key;
+    masks.replaceChildren(...detections.map(detection => {
+      const row = document.createElement('li');
+      const color = document.createElement('i');
+      color.style.setProperty('--mask-color', detection.color);
+      const label = document.createElement('span');
+      const fill = detection.filled_holes ? ` · Lấp ${detection.filled_holes} lỗ (${detection.filled_pixels} px²)` : '';
+      label.textContent = `${detection.id} ${detection.label} · ${detection.score.toFixed(3)} · ${detection.pixels} px²${fill}`;
+      row.append(color, label);
+      return row;
+    }));
   }
   const recent = s.events.at(-1);
   if (recent?.id === lastLog) return;
@@ -332,24 +390,31 @@ export function update() {
   const link = byId('connection');
   link.className = 'connection ' + (online ? 'good' : 'bad');
   set(link.lastChild, online ? 'Đã kết nối' : !s && !notice ? 'Đang kết nối' : 'Mất kết nối');
-  byId('stop').disabled = !state.connected;
+  byId('stop').disabled = false;
   const error = notice || (s && !state.connected ? 'Mất kết nối Pi · Đang thử lại' :
     s?.error || causes[s?.reason] || '');
   byId('alert').hidden = !error;
   put('alert', error);
   if (!s) return;
+  const session = s.commissioning;
+  const commissioning = activeStates.includes(session?.state);
+  document.querySelector('.mode').textContent = commissioning ?
+    (session.mode === 'virtual' ? 'Hiệu chuẩn ảo' : 'I/O thật · Hiệu chuẩn') : 'Mô phỏng I/O';
   const busy = s.moving || state.pending;
   const canJog = online && !busy && !['running','paused'].includes(s.cycle.phase);
-  byId('reset').disabled = !state.connected || state.pending || s.calibration?.state === 'running';
+  byId('reset').disabled = !state.connected || state.pending || commissioning || s.calibration?.state === 'running';
   const probe = s.calibration?.state === 'running' ? s.calibration : null;
-  const gap = probe ? probe.gap_mm : s.gap_mm;
-  set(byId('gap').firstElementChild, gap.toFixed(1));
-  byId('gap').classList.toggle('blocked', s.switches.collision);
+  const gap = commissioning ? session.positions.triangle_x - session.positions.circle_x :
+    probe ? probe.gap_mm : s.gap_mm;
+  set(byId('gap').firstElementChild, commissioning &&
+    (session.positions.triangle_x == null || session.positions.circle_x == null) ? '—' : gap.toFixed(1));
+  byId('gap').classList.toggle('blocked', commissioning ? !!session.signals.collision : s.switches.collision);
   byId('counts').querySelectorAll('b').forEach((el, i) => set(el, s.counts[i]));
-  cycleUI(s, busy, online);
-  updateAxes(s, canJog);
-  updateSwitches(s, canJog);
-  if (selectedPane === 'calib') updateCalibration(s, canJog);
+  cycleUI(s, busy || commissioning, online);
+  updateAxes(s, canJog && !commissioning, commissioning ? session : null);
+  updateSwitches(s, canJog && !commissioning, commissioning ? session : null);
+  updateCommissioning(s, canJog);
+  if (selectedPane === 'calib') updateCalibration(s, canJog && !commissioning);
   if (selectedPane === 'system') updateSystem(s);
   const entry = s.events.at(-1);
   byId('lastEvent').className = error ? 'bad' : 'good';

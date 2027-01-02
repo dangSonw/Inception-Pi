@@ -45,6 +45,7 @@ function hub(parent, point, axle, isDrive) {
 export function stepper(parent, point, axle, face, label) {
   const body = group(parent, ...point);
   body.name = 'STEP ' + label;
+  body.userData.component = label;
   body.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axle);
   const y = -face;
   box(body, 0, y-19.5, 0, 41.8, 23, 41.8, mat.black);

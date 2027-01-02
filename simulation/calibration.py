@@ -1,4 +1,4 @@
-"""Isolated switch fixture for the web UI. Hardware is only opened by the local CLI."""
+"""Switch fixture and persisted mechanical profiles."""
 import json
 from pathlib import Path
 import threading
@@ -39,7 +39,7 @@ def resized(base, travel):
 
 
 def simulation_settings(cfg):
-    return {"steps_per_mm":{a:cfg["steps_per_mm"][a[-1]] for a in AXES},
+    return {"steps_per_mm":{a:cfg.get("axis_steps_per_mm", {}).get(a, cfg["steps_per_mm"][a[-1]]) for a in AXES},
             "seek_cap_mm":{k:hi + 40 for k,(_,hi) in RANGES.items()},
             "axis_timeout_s":60, "clearance_mm":MARGIN, "repeat_mm":.5,
             "reference_gap_mm":cfg["collision_gap_mm"]+30, "collision_gap_mm":cfg["collision_gap_mm"],
@@ -131,6 +131,8 @@ class Trial:
 def apply_profile(base, report, source):
     from .plant import Plant
     if source == "hardware":
+        if not hardware_measurement_current():
+            raise Fault("Cần đo lại sau khi đổi thông số I/O")
         report = json.loads(MEASURED.read_text(encoding="utf-8"))
         if report.get("source") != "gpio" or set(report["axes"]) != set(AXES):
             raise Fault("Thiếu phép đo đầy đủ từ máy")
@@ -138,6 +140,9 @@ def apply_profile(base, report, source):
         raise Fault("Chưa có kết quả")
     cfg = resized(base, report["travel_mm"])
     if source == "hardware":
+        cfg["axis_steps_per_mm"] = {
+            axis: positive(report["axes"][axis]["steps_per_mm"], .1, 10000, axis) for axis in AXES
+        }
         cfg["collision_gap_mm"] = max(cfg["collision_gap_mm"],positive(report["reference_gap_mm"],10,2000,"Mốc X"))
         if cfg["initial_mm"][3]-cfg["initial_mm"][0] < cfg["collision_gap_mm"]:
             cfg["initial_mm"][0], cfg["initial_mm"][3] = 0,cfg["travel_mm"]["x"]
@@ -145,5 +150,11 @@ def apply_profile(base, report, source):
             raise Fault("Khoảng X quá ngắn cho hai dầm")
     model = Plant(cfg)
     save_measurement(PROFILE, {"travel_mm":cfg["travel_mm"],"source":source,
+                               "axis_steps_per_mm":cfg.get("axis_steps_per_mm", {}),
                                "collision_gap_mm":cfg["collision_gap_mm"]})
     return model
+
+
+def hardware_measurement_current():
+    from .calibrate import wiring_path
+    return MEASURED.is_file() and MEASURED.stat().st_mtime_ns >= wiring_path().stat().st_mtime_ns

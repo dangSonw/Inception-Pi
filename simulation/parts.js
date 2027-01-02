@@ -166,6 +166,7 @@ export function profile(parent, x, y, z, axis, length, double = false, bareEnds 
 export function limit(parent, switches, name, x, y, z, pitch = 9.5) {
   const sw = group(parent, x, y, z);
   sw.name = name;
+  sw.userData.component = name === 'circle_x_max' || name === 'triangle_x_min' ? 'x_reference' : name;
   box(sw, 0, -3.4, -1, 19.8, 6.8, 10, mat.black);
   for (const side of [-1, 1]) {
     bolt(sw, side * pitch/2, 6.5, 0, 'y', 2.4);

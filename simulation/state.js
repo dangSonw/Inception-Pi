@@ -1,5 +1,6 @@
 export const axes = ['circle_x', 'circle_y', 'circle_z', 'triangle_x', 'triangle_y', 'triangle_z'];
 export const labels = ['X cắt', 'Y cắt', 'Z cắt', 'X gắp', 'Y gắp', 'Z gắp'];
+export const activeStates = ['starting','inputs','homing','ready','jog'];
 export const state = {
   running: true,
   selected: 0,
@@ -12,7 +13,10 @@ export const state = {
 
 export function ingest(status) {
   const position = {...status.positions_mm, servo: status.servo_deg};
-  if (!state.position || !state.connected || (!status.moving && status.reason === 'ready')) state.position = position;
+  const commissioning = activeStates.includes(status.commissioning?.state);
+  if (!state.position || (!commissioning && (!state.connected || (!status.moving && status.reason === 'ready')))) {
+    state.position = position;
+  }
   state.connected = true;
   state.status = status;
 }
@@ -24,6 +28,11 @@ export function interpolate(dt) {
   const blend = 1 - Math.exp(-dt / .088);
   for (const key of [...axes, 'servo']) {
     let value = key === 'servo' ? status.servo_deg : status.positions_mm[key];
+    const session = status.commissioning;
+    if (activeStates.includes(session?.state)) {
+      value = session.positions[key];
+      if (value == null) continue;
+    }
     if (status.calibration?.state === 'running' && key !== 'servo') {
       const progress = status.calibration.positions[axes.indexOf(key)];
       value = progress * status.config.travel_mm[key.at(-1)];

@@ -4,7 +4,8 @@ import {gantry} from './drives.js';
 import {tools} from './tools.js';
 import {makeWorld} from './world.js';
 import {cameras} from './cameras.js';
-import {state, interpolate} from './state.js';
+import {activeStates, state, interpolate} from './state.js';
+import {openComponent} from './commissioning.js';
 
 function lights(scene) {
   scene.add(new THREE.HemisphereLight(0xf8fcff, 0xc3d2e0, 1.72));
@@ -45,6 +46,29 @@ export async function createScene(container, read) {
   const animateTools = tools(scene, cut.tool, grip.tool, config, dims);
   batchParts(scene);
   const camera = cameras(renderer.domElement, dims, {cut: cut.tool, grip: grip.tool, head:cut.carriage, drive:grip.beam}, state);
+  const canvas = renderer.domElement;
+  const ray = new THREE.Raycaster();
+  let pointer;
+  canvas.addEventListener('pointerdown', event => { pointer = event.isPrimary && [event.clientX,event.clientY]; });
+  canvas.addEventListener('pointerup', event => {
+    if (!event.isPrimary || event.button !== 0 || !pointer ||
+        Math.hypot(event.clientX-pointer[0],event.clientY-pointer[1]) > 6) return;
+    const rect = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(2*(event.clientX-rect.left)/rect.width-1,
+      1-2*(event.clientY-rect.top)/rect.height), camera.camera);
+    for (const hit of ray.intersectObjects(scene.children, true)) {
+      let component;
+      let visible = true;
+      for (let object = hit.object; object; object = object.parent) {
+        component ||= object.userData.component;
+        visible &&= object.visible;
+      }
+      if (visible) {
+        if (component) openComponent(component);
+        break;
+      }
+    }
+  });
   function resize() {
     const {clientWidth: width, clientHeight: height} = container;
     if (!(width && height)) return;
@@ -69,9 +93,12 @@ export async function createScene(container, read) {
     previousPhase = phase;
     station.visible = fixture.checked;
     animateTools(state.status, state.position, state.connected ? dt : 0, fixture.checked);
+    const session = state.status.commissioning;
+    const isCommissioning = activeStates.includes(session?.state);
     for (const [key, led] of Object.entries(switches)) {
-      const triggered = state.status.switches[key];
-      led.color.setHex(triggered ? 0xffc200 : 0xd53113);
+      const input = key === 'circle_x_max' || key === 'triangle_x_min' ? 'x_reference' : key;
+      const triggered = isCommissioning ? session.signals[input] : state.status.switches[key];
+      led.color.setHex(triggered === undefined ? 0x8894a0 : triggered ? 0xffc200 : 0xd53113);
       led.emissive.setHex(triggered ? 0xe24508 : 0x280200);
     }
     camera.update(dt);

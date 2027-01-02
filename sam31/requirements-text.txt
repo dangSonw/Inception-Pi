@@ -1,0 +1,11 @@
+torch==2.9.1
+torchvision==0.24.1
+ultralytics==8.4.250
+openai-clip==1.0.1
+ftfy
+regex
+timm
+setuptools<81
+tqdm
+PyYAML
+packaging

@@ -61,7 +61,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/", "/index.html"):
             page = (HERE / "index.html").read_text(encoding="utf-8")
             self.send_body(200, page.replace("__TOKEN__", TOKEN).encode(), "text/html; charset=utf-8")
+        elif path in ("/preview.jpg", "/usb-preview.jpg") and self.server.server_address[0] != "127.0.0.1":
+            self.send_body(403, b"Local preview only")
         elif path == "/preview.jpg" and (jpeg := runtime.preview):
+            self.send_body(200, jpeg, "image/jpeg")
+        elif path == "/usb-preview.jpg" and (jpeg := runtime.control.camera.preview):
             self.send_body(200, jpeg, "image/jpeg")
         elif path in STATIC and STATIC[path][0].is_file():
             file, mime = STATIC[path]
@@ -77,11 +81,22 @@ class Handler(BaseHTTPRequestHandler):
         runtime = self.server.runtime
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 1024:
+            if not 0 < size <= 4096:
                 raise ValueError("Kích thước lệnh không hợp lệ")
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict) or not isinstance(data.get("action"), str):
                 raise ValueError("Thiếu lệnh")
+            if (data["action"] in ("scan", "cycle", "step") and data.get("source", "auto") in ("auto", "text")
+                    and self.server.server_address[0] != "127.0.0.1"):
+                raise ValueError("Dùng cổng loopback của Pi để chụp camera")
+            if (data["action"].startswith(("commission_", "usb_")) or data["action"] == "configure_io"
+                ) and self.server.server_address[0] != "127.0.0.1":
+                raise ValueError("Dùng trang cổng loopback của Pi để hiệu chuẩn")
+            # Metrics, camera and status requests can hold runtime.lock.
+            if data["action"] == "stop":
+                session = runtime.control.session
+                if session is not None:
+                    session.cancel.set()
             with runtime.lock:
                 if runtime.closed:
                     raise ValueError("Đang dừng máy chủ")

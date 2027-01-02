@@ -1,5 +1,6 @@
 import {state, ingest} from './state.js';
 import {initUI, update, modelStatus, message} from './ui.js';
+import {hasLease, initCommissioning, openComponent, owner, releaseLease} from './commissioning.js';
 
 let timer;
 let sequence = 0;
@@ -49,10 +50,12 @@ async function refresh() {
       return;
     }
     ingest(status);
+    if (hasLease()) request('./api/action', commandOptions({action:'commission_keepalive', owner})).catch(() => {});
     if (reconnected) message('');
     update();
     if (!launched) {
       launched = true;
+      if (status.commissioning?.state === 'inputs') document.querySelector('[data-pane="calib"]').click();
       loadModel().then(() => schedule(0));
     }
     if (modelReady && !demoSent && status.demo_pending && !sending && status.connected &&
@@ -73,20 +76,19 @@ async function refresh() {
 }
 
 async function action(data) {
-  if (!state.connected || (sending && data.action !== 'stop')) return;
+  if (data.action === 'stop') releaseLease();
+  else if (!state.connected || sending) return false;
   sending++;
   state.pending = true;
   sequence++;
   clearTimeout(timer);
   message('');
   try {
-    await request('./api/action', {
-      method:'POST',
-      headers:{'Content-Type':'application/json', 'X-Simulation-Token':window.SIM_TOKEN},
-      body:JSON.stringify(data),
-    });
+    await request('./api/action', commandOptions(data));
+    return true;
   } catch (error) {
     message(error.name === 'AbortError' ? 'Pi chưa xác nhận lệnh' : error.message);
+    return false;
   } finally {
     sending--;
     state.pending = sending > 0;
@@ -94,6 +96,13 @@ async function action(data) {
   }
 }
 
+function commandOptions(data) {
+  return {method:'POST', headers:{'Content-Type':'application/json', 'X-Simulation-Token':window.SIM_TOKEN},
+    body:JSON.stringify(data)};
+}
+
 initUI(action);
+initCommissioning(action);
+document.getElementById('cameraShortcut').onclick = () => openComponent('camera');
 document.addEventListener('visibilitychange', () => schedule(0));
 refresh();

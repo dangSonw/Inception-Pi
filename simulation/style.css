@@ -71,6 +71,20 @@ main {display:grid;grid-template-columns:minmax(0,1fr) clamp(344px,29vw,398px);h
 .workstation {display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0}
 #view {position:relative;background:#e6edf0;overflow:hidden;min-width:0;min-height:0}
 #view canvas {width:100%;height:100%;display:block;position:absolute;inset:0;outline:none;touch-action:none}
+.cal-fields {display:grid;gap:6px;margin:8px 0}
+.cal-fields label {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cal-fields input {width:100px}
+.cal-fields .mask-fill {justify-content:flex-start}
+.cal-fields .mask-fill input {width:auto;margin:0}
+.mask-results {list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}
+.mask-results[hidden] {display:none}
+.mask-results li {display:flex;align-items:baseline;gap:7px;overflow-wrap:anywhere}
+.mask-results i {flex:none;width:9px;height:9px;border-radius:50%;background:var(--mask-color)}
+#commissionTrace summary {cursor:pointer;font-weight:600;padding:6px 0}
+#commissionLog {white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font:12px/1.6 monospace}
+#commissionControls > button,#usbControls > button,#commissionJog {margin-top:6px}
+#usbPreview {width:100%;height:auto}
+#commissionInputTable .signal-on td:last-child {color:#12634e;font-weight:700}
 .floating {position:absolute;background:#ffffffed;border:1px solid #cbd7dd;border-radius:9px;box-shadow:0 2px 6px #2c424c0b}
 .views,.zoom {top:16px;padding:3px;gap:2px}
 .views {left:18px}

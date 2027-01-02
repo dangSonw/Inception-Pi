@@ -56,7 +56,7 @@ class QualityWorker:
 
 
 class Quality:
-    def __init__(self, bundle, unpack_model=unpack):
+    def __init__(self, bundle, unpack_model=unpack, *, extra_networks=()):
         self.stack = ExitStack()
         try:
             root = self.stack.enter_context(unpack_model(bundle))
@@ -65,7 +65,7 @@ class Quality:
                 self.corners, self.matrix = prompt["corners"], prompt["matrix"]
             with np.load(root / "initial.npz", allow_pickle=False) as initial:
                 self.initial = dict(initial)
-            self.stack.enter_context(vip.prepared(self.networks.values()))
+            self.stack.enter_context(vip.prepared((*self.networks.values(), *extra_networks)))
         except BaseException:
             self.stack.close()
             raise
@@ -99,7 +99,7 @@ class Quality:
         model = self.networks[name]
         return model.run(None, {model.inputs[0]["name"]: x})
 
-    def encode(self, x):
+    def encode_trunk(self, x):
         patch = self.stage("stem", x)[0]
         tokens = initial_tokens(patch, self.initial)
         stages = [self.networks[name] for name in STAGES]
@@ -108,8 +108,12 @@ class Quality:
         else:
             tokens = self.run_stages(stages, tokens)
         previous = stages[-1].outputs[0]
-        neck = self.networks["neck"]
         vision = np.ascontiguousarray(tokens.transpose(0, 3, 1, 2))
+        return vision, previous
+
+    def encode(self, x):
+        vision, previous = self.encode_trunk(x)
+        neck = self.networks["neck"]
         if not vip.same_encoding(previous, neck.inputs[0]):
             return self.stage("neck", vip.decode(vision, previous))
         outputs = neck.run_raw([vision])

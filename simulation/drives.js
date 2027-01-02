@@ -32,7 +32,7 @@ function xDrive(frame, beam, dims, parts, switches, name, side) {
   const spin = belt(frame, motor, idle, up, name+'_x');
   const outer = side === 1 ? 'min' : 'max';
   xLimit(frame, parts, switches, name+'_x_'+outer, -side*(travel.x/2+60),
-         rail+10, side*track, side);
+         rail+10, -side*track, side);
   const wheels = [];
   for (const end of [-1,1]) {
     const lane = end*track;

@@ -1,10 +1,14 @@
 """Monitored demo and jog commands. Runtime serializes all events with one lock."""
 from collections import deque
+import os
 import time
 
 from .plant import AXES, NAMES, SWITCHES, Plant, number, load_config
-from .calibration import MEASURED, PROFILE, Trial, apply_profile
+from .calibration import PROFILE, Trial, apply_profile, hardware_measurement_current
+from .calibrate import real_config, wiring_path
+from .commissioning import Session, configure
 from .sequence import STAGES, cycle
+from .usb_camera import CameraCheck
 
 
 class Controller:
@@ -12,6 +16,9 @@ class Controller:
         self.workers = workers
         self.plant = Plant(cfg)
         self.trial = None
+        self.session = None
+        self.camera = CameraCheck()
+        self.wiring = real_config(wiring_path())
         self.has_profile = PROFILE.exists()
         self.demo_pending = cfg["auto_demo"]
         self.log = deque(maxlen=80)
@@ -27,6 +34,7 @@ class Controller:
         self.single = False
         self.destination = 2
         self.source = "fixture"
+        self.text_options = None
         self.result = None
         self.error = ""
         self.note("Khởi tạo I/O mô phỏng")
@@ -40,11 +48,16 @@ class Controller:
         return self.trial is not None and self.trial.status == "running"
 
     def snapshot(self):
+        session = self.session.snapshot() if self.session else None
         return {
             **self.plant.snapshot(), "connected": self.workers.ready("io"),
-            "moving": bool(self.job or self.stopping or self.measuring),
+            "moving": bool(self.job or self.stopping or self.measuring or
+                           (session and session["state"] in ("starting", "homing", "jog"))),
             "calibration": self.trial.snapshot() if self.trial else None,
-            "has_profile": self.has_profile, "has_hardware_measurement": MEASURED.is_file(),
+            "commissioning": session, "wiring": self.wiring, "usb_camera": self.camera.snapshot(),
+            "real_motion": os.environ.get("WS_REAL_MOTION") == "1",
+            "gpio_access": all(os.access(f"/dev/gpiochip{i}", os.R_OK) for i in (0, 1)),
+            "has_profile": self.has_profile, "has_hardware_measurement": hardware_measurement_current(),
             "axis": self.axis, "direction": self.direction,
             "operation": "stop" if self.stopping else self.job[0] if self.job else None,
             "target_steps": self.job[2] if self.job and self.job[0] in ("move", "plunge") else None,
@@ -56,6 +69,8 @@ class Controller:
         }
 
     def interrupt(self, reason, message, send_stop=True):
+        if self.session:
+            self.session.cancel.set()
         if self.measuring:
             self.trial.rig.cancel.set()
         active_io = self.job and self.job[0] != "scan"
@@ -82,6 +97,10 @@ class Controller:
 
     def command(self, data):
         action = data["action"]
+        if action == "commission_keepalive":
+            if self.session:
+                self.session.renew(data.get("owner"))
+            return
         if action == "demo":
             if not self.demo_pending:
                 return
@@ -91,8 +110,22 @@ class Controller:
             data = {"bin": 2, "source": "fixture"}
         self.demo_pending = False
         if action == "stop":
+            if self.job == ("scan",) and self.source == "text":
+                self.workers.cancel_scan()
             self.interrupt("stopped", "Dừng theo yêu cầu")
             return
+        if action == "commission_jog":
+            if not self.session:
+                raise ValueError("Chưa mở phiên thử trục")
+            self.session.jog(data["axis"], data["delta"], data["unit"], data["owner"])
+            return
+        if action == "use_hardware" and self.session and self.session.thread.is_alive():
+            if self.session.mode != "gpio" or self.session.state != "ready" or data.get("owner") != self.session.owner:
+                raise ValueError("Chờ kết thúc đo hoặc dùng Dừng để kết thúc phiên")
+            self.session.cancel.set()
+            self.session.thread.join(timeout=.8)
+        if self.session and self.session.thread.is_alive():
+            raise ValueError("Dùng Dừng để kết thúc phiên hiệu chuẩn")
         if self.measuring:
             raise ValueError("Đang đo cảm biến · dùng Dừng để hủy")
         if action in ("reset_io", "reset_vision"):
@@ -121,9 +154,31 @@ class Controller:
         if self.phase == "paused":
             raise ValueError("Dừng chu trình trước khi điều khiển tay")
         self.error = ""
+        if action == "configure_io":
+            configure(data["changes"])
+            self.wiring = real_config(wiring_path())
+            return
+        if action == "commission_start":
+            mode = data["mode"]
+            if mode not in ("virtual", "inputs", "gpio"):
+                raise ValueError("Nguồn I/O không hợp lệ")
+            if mode == "gpio" and data.get("confirmed") is not True:
+                raise ValueError("Xác nhận đã kiểm tra máy tại chỗ")
+            if self.plant.forced or self.plant.item == "held" or self.workers.scanning:
+                raise ValueError("Bỏ ép công tắc, thả vật và chờ thị giác")
+            self.session = Session(mode, data["owner"], self.plant.cfg)
+            self.session.thread.start()
+            return
+        if action == "usb_refresh":
+            self.camera.refresh()
+            return
+        if action in ("usb_test", "usb_save"):
+            self.camera.test(data.get("path"), action == "usb_save")
+            return
         if action == "scan":
-            self.check_scan("sam")
-            self.source = "sam"
+            source = data.get("source", "auto")
+            self.text_options = self.check_scan(source, data)
+            self.source = source
             self.begin(("scan",))
             return
         self.require_io()
@@ -163,6 +218,7 @@ class Controller:
                 raise ValueError("Chưa đo xong")
             model = apply_profile(base, self.trial.report, "fixture")
         self.plant, self.trial = model, None
+        self.session = None
         self.has_profile = PROFILE.is_file()
         self.phase, self.index, self.reason = "idle", 0, "ready"
         self.error, self.result, self.axis = "", None, None
@@ -183,13 +239,32 @@ class Controller:
         if not self.workers.ready("io"):
             raise ValueError("Mất kết nối firmware ảo")
 
-    def check_scan(self, source):
-        if source not in ("fixture", "sam"):
+    def check_scan(self, source, data):
+        if source not in ("fixture", "sam", "auto", "text"):
             raise ValueError("Nguồn ảnh không hợp lệ")
         if not self.workers.ready("vision") or self.workers.scanning:
             raise ValueError("Thị giác đang bận hoặc mất kết nối")
         if source == "sam" and not self.workers.sam_available:
             raise ValueError("Cần bộ SAM, ảnh mẫu, NPU và đủ RAM để chạy")
+        if source != "text":
+            return None
+        if not self.workers.text_available:
+            raise ValueError("Cần bộ SAM 3.1 VIPLite, môi trường văn bản, NPU và đủ RAM")
+        prompts = data.get("prompts")
+        if (not isinstance(prompts, list) or not 1 <= len(prompts) <= 8 or
+                any(not isinstance(p, str) or not 1 <= len(p.strip()) <= 64 for p in prompts)):
+            raise ValueError("Nhập 1–8 prompt, mỗi prompt dài tối đa 64 ký tự")
+        conf, camera = data.get("conf"), data.get("text_camera")
+        if not number(conf, 0, 1) or camera not in ("sample", "usb"):
+            raise ValueError("Chọn nguồn ảnh và ngưỡng từ 0 đến 1")
+        if data.get("text_engine", "npu") != "npu":
+            raise ValueError("Pi Control dùng SAM văn bản ở chế độ NPU 336 px")
+        fill = data.get("fill_holes", False)
+        limit = data.get("max_hole_area", 1024)
+        if type(fill) is not bool or type(limit) is not int or not 0 <= limit <= 307200:
+            raise ValueError("Diện tích lỗ phải là số nguyên từ 0 đến 307200 px²")
+        return {"prompts": list(dict.fromkeys(p.strip() for p in prompts)),
+                "conf": conf, "camera": camera, "fill_holes": fill, "max_hole_area": limit}
 
     def jog(self, action, data):
         if data["axis"] not in AXES:
@@ -210,10 +285,10 @@ class Controller:
         if self.phase != "paused":
             if self.plant.item == "held":
                 raise ValueError("Cần mở kẹp hoặc đặt lại mô hình")
-            destination, source = data.get("bin", 2), data.get("source", "fixture")
+            destination, source = data.get("bin", 2), data.get("source", "auto")
             if type(destination) is not int or destination not in (1, 2, 3):
                 raise ValueError("Chọn thùng từ 1 đến 3")
-            self.check_scan(source)
+            self.text_options = self.check_scan(source, data)
             self.destination, self.source = destination, source
             self.plant.set_item(.5, .25)
             self.index = 0
@@ -251,9 +326,10 @@ class Controller:
         plant = self.plant
         kind = job[0]
         if kind == "scan":
-            self.workers.scan(self.source)
+            self.workers.scan(self.source, self.text_options)
             self.job, self.reason, self.result = job, "scanning", None
-            self.note("SAM 3.1 · ảnh mẫu" if self.source == "sam" else "Đọc tọa độ giả lập")
+            self.note({"sam": "SAM 3.1 · ảnh mẫu", "auto": "Chụp và nhận diện",
+                       "fixture": "Đọc tọa độ giả lập", "text": "SAM 3.1 · nhận diện theo văn bản"}[self.source])
             return True
         if kind == "move":
             _, i, target = job
@@ -297,10 +373,20 @@ class Controller:
             self.interrupt("error", error)
             return
         self.result = result
+        if self.source == "text" and not result["pixels"]:
+            self.error = "Không có mặt nạ đạt ngưỡng nhận diện"
+            self.interrupt("error", self.error)
+            return
         if self.phase == "running":
             self.plant.set_item(result["x"], result["y"])
-        self.note("Đã nhận tọa độ" if self.source == "fixture" else
-                  f"SAM · {result['pixels']} px · {result['seconds']} s")
+        if self.source == "fixture":
+            self.note("Đã nhận tọa độ")
+        else:
+            camera = {"sample": "Ảnh mẫu", "usb": "USB", "virtual": "Camera ảo"}[result["camera"]]
+            engine = {"npu": "NPU", "cpu": "CPU", "simulation": "Mô phỏng"}[result["processor"]]
+            self.note(f"{camera} · {engine} · {result['pixels']} px · {result['seconds']} s")
+            for reason in result["fallback"]:
+                self.note(reason)
         self.job, self.reason = None, "done"
         self.advance()
 

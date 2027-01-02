@@ -16,6 +16,7 @@ from memory_guard import MemoryGuard
 from metrics import Metrics
 from .controller import Controller
 from .plant import HERE, ROOT, RUN
+from .text_vision import text_npu_files
 
 
 @dataclass
@@ -84,10 +85,8 @@ class Runtime:
         self.workers = {"io": Worker("io", low[:1]), "vision": Worker("vision", high)}
         self.metrics = Metrics()
         self.guard = MemoryGuard()
-        self.npu = all(p.exists() for p in (
-            Path("/dev/vipcore"), ROOT / "sam31/SAM 3.1 Quality.nb",
-            ROOT / "sam31/calibration/example.jpg", ROOT / "sam31/calibration/example.json",
-            ROOT / "sam31/app/native.so"))
+        self.npu_files = (Path("/dev/vipcore"), ROOT / "sam31/SAM 3.1 Quality.nb",
+                          ROOT / "sam31/app/native.so")
         self.scanning = False
         self.preview = None
         self.preview_id = 0
@@ -101,7 +100,17 @@ class Runtime:
 
     @property
     def sam_available(self):
-        return self.npu and not self.guard.active
+        return self.npu_ready and all((ROOT / "sam31/calibration" / name).is_file()
+                                      for name in ("example.jpg", "example.json"))
+
+    @property
+    def text_available(self):
+        return self.npu_ready and text_npu_files() and all(p.is_file() for p in (
+            ROOT / ".run/sam-text/bin/python", ROOT / "sam31/sam3.1_multiplex.pt"))
+
+    @property
+    def npu_ready(self):
+        return not self.guard.active and all(p.exists() for p in self.npu_files)
 
     def ready(self, name):
         worker = self.workers[name]
@@ -176,9 +185,15 @@ class Runtime:
             self.restart("io", str(exc))
             raise
 
-    def scan(self, source):
+    def cancel_scan(self):
+        self.terminate(self.workers["vision"])
+
+    def scan(self, source, text_options=None):
+        if source == "auto" and not self.npu_ready:
+            source = "no_npu"
         try:
-            self.vision_channel.send(source.encode("ascii"))
+            payload = json.dumps(text_options, ensure_ascii=False).encode() if source == "text" else source.encode("ascii")
+            self.vision_channel.send(payload)
         except OSError as exc:
             self.restart("vision", str(exc))
             raise
@@ -197,8 +212,9 @@ class Runtime:
                 raise OSError("Mất kết nối thị giác")
             worker.last_seen = time.monotonic()
             if data[:1] == b"J":
-                self.preview = data[1:]
-                self.preview_id += 1
+                if self.control.job == ("scan",):
+                    self.preview = data[1:]
+                    self.preview_id += 1
                 continue
             event = json.loads(data)
             kind = event["kind"]
@@ -207,7 +223,8 @@ class Runtime:
             elif kind == "stage":
                 worker.state = event["stage"]
                 label = {"fixture": "Tọa độ mẫu", "image": "Đọc ảnh", "model_init": "Nạp SAM",
-                         "inference": "Suy luận NPU", "publish": "Đọc mặt nạ"}[worker.state]
+                         "capture": "Chụp camera USB",
+                         "inference": "Suy luận NPU", "text_inference": "Suy luận SAM văn bản", "publish": "Đọc mặt nạ"}[worker.state]
                 self.control.note("Thị giác · " + label)
             elif kind in ("result", "error"):
                 self.scanning, worker.state = False, "ready"
@@ -229,7 +246,7 @@ class Runtime:
                         raise OSError(f"Tiến trình thoát ({code})")
                     if name == "vision":
                         self.receive_vision(worker)
-                    timeout = 120 if worker.state in ("model_init", "inference") else 5
+                    timeout = {"capture": 12, "model_init": 120, "inference": 120, "text_inference": 300}.get(worker.state, 5)
                     if now - worker.last_seen > timeout:
                         raise OSError("Quá hạn phản hồi")
                     if now - worker.started > 10:
@@ -263,14 +280,20 @@ class Runtime:
                 if row["pid"] == sample.get("pid"):
                     row.update(cpu=sample.get("cpu"), rss=sample.get("rss"))
             status.update(workers=rows, memory=current.get("memory"), sam_available=self.sam_available,
+                          text_available=self.text_available, text_npu_available=self.text_available,
                           scanning=self.scanning, preview_id=self.preview_id if self.preview else None)
             return status
 
     def close(self):
         with self.lock:
             self.closed = True
+            session = self.control.session
+            if session:
+                session.cancel.set()
             for worker in self.workers.values():
                 self.terminate(worker)
+        if session and session.thread.is_alive():
+            session.thread.join()
         self.unix.shutdown()
         self.unix.server_close()
         self.io_path.unlink(missing_ok=True)

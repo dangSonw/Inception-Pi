@@ -10,10 +10,72 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 HERE = Path(__file__).resolve().parent
+
+
+class MaskFill(unittest.TestCase):
+    def test_limits_fill_and_respects_other_masks(self):
+        import numpy as np
+        from simulation.mask_postprocess import fill_enclosed
+
+        mask = np.zeros((28, 28), dtype=bool)
+        mask[4:24, 3:25] = True
+        mask[7:9, 5:7] = False
+        mask[12:17, 10:15] = False
+        mask[20:22, 3:8] = False  # Connected to the outside.
+        limited, holes, pixels = fill_enclosed(mask, 4)
+        self.assertEqual((holes, pixels), (1, 4))
+        self.assertTrue(limited[7:9, 5:7].all())
+        filled, holes, pixels = fill_enclosed(mask, 0)
+        self.assertEqual((holes, pixels), (2, 29))
+        self.assertFalse(filled[20:22, 3:8].any())
+        occupied = np.zeros_like(mask)
+        occupied[8, 6] = True
+        protected, holes, pixels = fill_enclosed(mask, 0, occupied)
+        self.assertEqual((holes, pixels), (1, 25))
+        self.assertFalse(protected[7:9, 5:7].any())
+
+
+class CameraFallback(unittest.TestCase):
+    def test_missing_usb_keeps_segmentation(self):
+        from simulation import vision
+        import numpy as np
+
+        mask = np.zeros((480, 640), dtype=bool)
+        mask[100:110, 140:150] = True
+        channel = Mock()
+        with patch.object(vision, 'camera_frame', side_effect=ValueError('missing')), \
+                patch.object(vision, 'segment', return_value=(mask, .5)):
+            result = vision.sample(channel, Mock(), 'auto')
+        self.assertEqual(result['camera'], 'virtual')
+        self.assertEqual(result['coordinates'], 'mask')
+        self.assertEqual(result['cx'], 144.5)
+        self.assertTrue(channel.sendall.call_args.args[0].startswith(b'J\xff\xd8'))
+
+    def test_npu_error_preserves_usb_frame(self):
+        from simulation import vision
+        frame = vision.virtual_frame()
+        with patch.object(vision, 'camera_frame', return_value=frame), \
+                patch.object(vision, 'segment', side_effect=OSError('unavailable')):
+            result = vision.sample(Mock(), Mock(), 'auto')
+        self.assertEqual(result['camera'], 'usb')
+        self.assertEqual(result['coordinates'], 'fixture')
+        self.assertEqual(result['pixels'], 0)
+        self.assertTrue(result['fallback'])
+
+    def test_no_hardware_still_returns_preview(self):
+        from simulation import vision
+        channel = Mock()
+        with patch.object(vision, 'camera_frame', side_effect=ValueError('missing')):
+            result = vision.sample(channel, Mock(), 'no_npu')
+        self.assertEqual(result['camera'], 'virtual')
+        self.assertEqual(result['processor'], 'simulation')
+        self.assertEqual(len(result['fallback']), 2)
+        self.assertTrue(channel.sendall.called)
 
 
 class Integration(unittest.TestCase):
@@ -28,6 +90,7 @@ class Integration(unittest.TestCase):
         (root / 'firmware').mkdir()
         shutil.copy2(HERE.parent / 'firmware/simulation.c', root / 'firmware/simulation.c')
         shutil.copy2(HERE.parent / 'firmware/main.c', root / 'firmware/main.c')
+        shutil.copy2(HERE.parent / 'firmware/axis_io.json', root / 'firmware/axis_io.json')
         config = json.loads((root / 'simulation/config.json').read_text())
         config.update({'travel_mm': {'x': 30, 'y': 20, 'z': 10},
                        'steps_per_mm': {'x': 1, 'y': 1, 'z': 1},
@@ -38,7 +101,10 @@ class Integration(unittest.TestCase):
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]
         cls.base = f'http://127.0.0.1:{port}'
-        cls.proc = subprocess.Popen(['python3', str(root / 'simulation/main.py')],
+        entry = ('from simulation.workers import Runtime; from simulation.main import main; '
+                 'Runtime.npu_ready = property(lambda self: not self.guard.active and '
+                 'all(p.exists() for p in self.npu_files[1:])); main()')
+        cls.proc = subprocess.Popen(['python3', '-B', '-c', entry], cwd=root,
                                     env={**os.environ, 'SIM_PORT': str(port)},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for _ in range(100):
@@ -65,6 +131,8 @@ class Integration(unittest.TestCase):
         return json.load(urlopen(cls.base + '/api/status', timeout=2))
 
     def action(self, **data):
+        if data.get('action') in ('step', 'cycle'):
+            data.setdefault('source', 'fixture')
         request = Request(self.base + '/api/action', data=json.dumps(data).encode(),
                           headers={'Content-Type': 'application/json', 'X-Simulation-Token': self.token})
         return json.load(urlopen(request, timeout=2))
@@ -280,6 +348,81 @@ class Integration(unittest.TestCase):
         self.assertEqual(s['cycle']['phase'], 'aborted')
         self.assertFalse(s['moving'])
         self.assertFalse(any(s['pulses'].values()))
+
+    def test_13_text_prompt_reports_no_match_before_io(self):
+        import cv2
+        import numpy as np
+
+        # An isolated worker exercises the text protocol without installing PyTorch in the test runtime.
+        folder = self.root / "sam31"
+        (folder/"calibration").mkdir(parents=True)
+        (folder/"sam3.1_multiplex.pt").touch()
+        cv2.imwrite(str(folder/"calibration/example.jpg"), np.zeros((24, 32, 3), np.uint8))
+        executable = self.root/".run/sam-text/bin/python"
+        executable.parent.mkdir(parents=True)
+        executable.write_text("""#!/usr/bin/env python3
+import json, struct, sys
+import numpy as np
+for line in sys.stdin.buffer:
+    data = json.loads(line)
+    img = sys.stdin.buffer.read(data["bytes"])
+    w, h = struct.unpack(">II", img[16:24])
+    prompts = data["prompts"] if data["conf"] <= .5 else []
+    detections = [{"label": name, "score": .5} for name in prompts]
+    print(json.dumps({"label": data["prompts"][0], "score": .5, "seconds": .1,
+                      "detections": detections}), flush=True)
+    for index, name in enumerate(prompts):
+        mask = np.zeros((h, w), dtype=np.uint8)
+        if len(prompts) == 1:
+            mask[0,:10] = 1
+        else:
+            x = 2 + 12 * index
+            mask[3:11, x:x+8] = 1
+            mask[6:8, x+3:x+5] = 0
+        sys.stdout.buffer.write(np.packbits(mask).tobytes())
+    sys.stdout.buffer.flush()
+""")
+        executable.chmod(0o700)
+
+        args = dict(source="text", prompts=["drink carton"], text_camera="sample")
+        with self.assertRaises(HTTPError) as error:
+            self.action(action="scan", conf=.3, text_engine="npu", **args)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+        (folder/"app").mkdir()
+        (folder/"app/native.so").touch()
+        (folder/"SAM 3.1 Quality.nb").touch()
+        (folder/"text-npu").mkdir()
+        for stage in range(0, 24, 4):
+            for suffix in (".nb", ".json"):
+                (folder / "text-npu" / f"text{stage:02d}_{stage+4:02d}{suffix}").touch()
+        with self.assertRaises(HTTPError) as error:
+            self.action(action="scan", conf=.3, text_engine="cpu", **args)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+        self.action(action="scan", conf=.3, **args)
+        result = self.wait_for(lambda state: state["vision"] and not state["scanning"])
+        self.assertEqual(result["vision"]["label"], "drink carton")
+        self.assertEqual(result["vision"]["pixels"], 10)
+        self.assertEqual(result["vision"]["processor"], "npu")
+        with urlopen(self.base + "/preview.jpg") as response:
+            self.assertEqual(response.read(2), bytes((255, 216)))
+
+        args_many = {**args, "prompts": ["paper wrapper", "foil packet"]}
+        self.action(action="scan", conf=.3, fill_holes=True, max_hole_area=4, **args_many)
+        multiple = self.wait_for(lambda state: not state["scanning"] and state["vision"]["fill_holes"])
+        detections = multiple["vision"]["detections"]
+        self.assertEqual([d["label"] for d in detections], args_many["prompts"])
+        self.assertEqual([d["pixels"] for d in detections], [64, 64])
+        self.assertEqual([d["filled_pixels"] for d in detections], [4, 4])
+        self.assertEqual(multiple["vision"]["seconds"], .1)
+
+        self.action(action="cycle", conf=.9, **args)
+        rejected = self.wait_for(lambda state: state["cycle"]["phase"] == "aborted")
+        self.assertEqual(rejected["vision"]["pixels"], 0)
+        self.assertIsNone(rejected["vision"]["x"])
+        self.assertFalse(any(rejected["pulses"].values()))
+        self.assertFalse(rejected["dc_on"])
 
     def test_12_concurrent_move_and_reset(self):
         self.action(action='move', axis='triangle_x', delta=20)

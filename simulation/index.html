@@ -28,6 +28,7 @@
           <button data-view="drive" aria-pressed="false">Đai Y</button>
           <button data-view="cut" aria-pressed="false">Dao cắt</button>
           <button data-view="grip" aria-pressed="false">Tay gắp</button>
+          <button id="cameraShortcut">Camera USB</button>
         </div>
         <label class="fixture floating"><input id="fixture" type="checkbox">Dao, kẹp và thùng mô phỏng</label>
         <div class="zoom floating">
@@ -44,8 +45,10 @@
           <div class="cycle-title"><h2>Chu trình</h2><span id="phase" role="status">Đang chờ</span></div>
           <div class="cycle-actions">
             <select id="source" aria-label="Nguồn tọa độ">
+              <option value="auto">Camera tự động</option>
               <option value="fixture">Tọa độ mẫu</option>
               <option id="samOption" value="sam">Ảnh SAM · NPU</option>
+              <option id="samTextOption" value="text">SAM · Văn bản (NPU 336 px)</option>
             </select>
             <select id="bin" aria-label="Thùng đích">
               <option value="1">Thùng 1</option>
@@ -100,6 +103,35 @@
           <p id="inputHint"></p>
         </section>
         <section id="calib" hidden>
+          <h2>Hiệu chuẩn I/O</h2>
+          <p>Chọn động cơ hoặc công tắc trên mô hình 3D.</p>
+          <select id="commissionPart" aria-label="Thành phần hiệu chuẩn"></select>
+          <form id="commissionFields" class="cal-fields"></form>
+          <div id="commissionControls">
+            <p>Chân âm là kích mức thấp. Đọc cảm biến chỉ mở chân vào.</p>
+            <div class="pair"><button id="commissionInputs">Đọc GPIO</button><button id="commissionVirtual">Thử 6 trục ảo</button></div>
+            <button id="commissionReal">Dò gốc và đo 6 trục thật</button>
+            <div id="commissionJog">
+              <button data-jog="-1" data-unit="pulse">−1 xung</button>
+              <button data-jog="1" data-unit="pulse">+1 xung</button>
+              <button data-jog="-1" data-unit="mm">−1 mm</button>
+              <button data-jog="1" data-unit="mm">+1 mm</button>
+            </div>
+          </div>
+          <div id="usbControls" hidden>
+            <select id="usbDevice" aria-label="Camera USB"></select>
+            <div class="pair"><button id="usbRefresh">Tìm USB</button><button id="usbTest">Xem thử</button></div>
+            <button id="usbSave">Chụp kiểm tra và lưu camera</button>
+            <p id="usbStatus" role="status"></p>
+            <img id="usbPreview" alt="Ảnh kiểm tra camera USB" hidden>
+          </div>
+          <p id="commissionDetail" role="status"></p>
+          <details id="commissionTrace" hidden>
+            <summary>Nhật ký I/O</summary>
+            <pre id="commissionLog"></pre>
+          </details>
+          <table id="commissionInputTable" hidden><thead><tr><th>Tín hiệu</th><th>Chân</th><th>Trạng thái</th></tr></thead><tbody></tbody></table>
+          <table id="commissionTable" hidden><thead><tr><th>Trục</th><th>mm theo xung</th><th>Xung phát</th><th>Giới hạn đo</th></tr></thead><tbody></tbody></table>
           <div class="section-title"><h2>Cảm biến mô phỏng</h2><span id="calState" role="status"></span></div>
           <p>Đặt khoảng cách hai mốc ngoài, tính bằng mm. Mỗi đầu lùi 3 mm sau khi chạm công tắc.</p>
           <form id="calForm">
@@ -123,9 +155,23 @@
         <section id="system" hidden>
           <div class="section-title"><h2>Orange Pi 4 Pro</h2><span id="memory"></span></div>
           <div id="workers"></div>
-          <div class="section-title"><h3>Ảnh mẫu SAM 3.1</h3><button id="scan" disabled>Thử NPU</button></div>
-          <p id="visionText"></p>
-          <img id="preview" alt="Vùng SAM tách từ ảnh mẫu" hidden>
+          <div class="section-title"><h3>Camera và SAM 3.1</h3><button id="scan" disabled>Chụp thử</button></div>
+          <div class="cal-fields">
+            <label>Nguồn ảnh văn bản
+              <select id="samTextCamera"><option value="usb">Camera USB</option><option value="sample">Ảnh mẫu</option></select>
+            </label>
+            <label>Prompt tiếng Anh <textarea id="samPrompts" rows="2" maxlength="520">drink carton</textarea></label>
+            <label>Ngưỡng conf <input id="samConf" type="number" min="0" max="1" step="0.01" value="0.30"></label>
+            <label class="mask-fill"><input id="samFillHoles" type="checkbox"> Lấp lỗ bên trong mặt nạ</label>
+            <label for="samMaxHole">Diện tích lỗ tối đa (px²)
+              <input id="samMaxHole" type="number" min="0" max="307200" step="1" value="1024" disabled>
+            </label>
+            <small id="samHoleHelp" hidden>Nhập 0 để lấp mọi lỗ kín.</small>
+            <button id="scanText" disabled>Chụp và nhận diện</button>
+          </div>
+          <p id="visionText" role="status"></p>
+          <img id="preview" alt="Ảnh chụp và kết quả nhận diện" hidden>
+          <ul id="samMasks" class="mask-results" aria-label="Các mặt nạ SAM" hidden></ul>
           <div class="section-title"><h3>Nhật ký</h3><span id="models"></span></div>
           <ol id="events" aria-live="off"></ol>
         </section>

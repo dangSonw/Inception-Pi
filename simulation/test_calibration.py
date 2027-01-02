@@ -1,12 +1,21 @@
 """Sensor traces for the identical virtual and physical homing algorithm."""
+from contextlib import ExitStack
+from io import BytesIO
 import json
+import os
 from pathlib import Path
+import select
+import subprocess
 import tempfile
+import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from .calibrate import HEADER, pin_map, real_config
 from .calibration import VirtualRig, apply_profile, simulation_settings
+from .commissioning import Session
 from .homing import AXES, HOME, INPUTS, Calibrator, Fault, step_period
 from .plant import load_config
 
@@ -17,6 +26,149 @@ class CalibrationTest(unittest.TestCase):
         self.cfg = simulation_settings(self.base)
         self.span = {"x":1186, "y":566, "z":106}
         self.io = VirtualRig(self.cfg,self.span)
+
+    def test_stop_reaches_native_gate_while_status_lock_is_held(self):
+        from .main import Handler, TOKEN
+        session = Session("virtual", "a"*32, self.base)
+        lock = threading.Lock()
+        commands = []
+        runtime = SimpleNamespace(control=SimpleNamespace(session=session, command=commands.append),
+                                  lock=lock, closed=False)
+        body = b'{"action":"stop"}'
+        handler = SimpleNamespace(server=SimpleNamespace(runtime=runtime), path="/api/action",
+                                  valid_host=lambda: True, reply=lambda *_: None, rfile=BytesIO(body),
+                                  headers={"Content-Length": str(len(body)), "X-Simulation-Token": TOKEN})
+        with ExitStack() as stack:
+            fd = session.cancel.attach(stack)
+            thread = threading.Thread(target=Handler.do_POST, args=(handler,))
+            with lock:
+                thread.start()
+                self.assertTrue(select.select([fd], [], [], 1)[0])
+                self.assertFalse(commands)
+            thread.join(1)
+            self.assertEqual(commands, [{"action":"stop"}])
+
+    def test_native_step_interlock(self):
+        # Only ioctl is mocked; poll, timestamps and edge reads use real Linux fds.
+        source = r'''
+#include "gpio_lines.c"
+#include <assert.h>
+static int input, high, low, fail_low;
+int __wrap_ioctl(int fd, unsigned long op, struct gpio_v2_line_values *data) {
+    if (op == GPIO_V2_LINE_GET_VALUES_IOCTL) {
+        data->bits = input;
+        return 0;
+    }
+    assert(fd == 42 && op == GPIO_V2_LINE_SET_VALUES_IOCTL);
+    if (data->bits) high++;
+    else if (fail_low) { fail_low = 0; errno = EIO; return -1; }
+    else low++;
+    return 0;
+}
+int main(void) {
+    int line[2], stop[2], raised;
+    assert(!pipe2(line, O_NONBLOCK) && !pipe2(stop, O_NONBLOCK));
+    struct gpio_v2_line_event edge = {.id=GPIO_V2_LINE_EVENT_RISING_EDGE};
+    #define pulse(mask,until) guarded_output(42,line,1,mask,stop[0],until,1,&raised)
+    assert(!pulse(0, INT64_MAX) && raised && high == 1 && low == 1);
+    input = 1;
+    assert(pulse(0, INT64_MAX) == 1 && !raised && high == 1);
+    assert(!pulse(1, INT64_MAX) && high == 2 && low == 2);
+    input = 0;
+    assert(write(line[1], &edge, sizeof(edge)) == sizeof(edge));
+    assert(pulse(0, INT64_MAX) == 1 && !raised);
+    assert(contact(line[0]) == 2 && high == 2);
+    assert(pulse(0, 1) == 3 && !raised && high == 2);
+    fail_low = 1;
+    assert(pulse(0, INT64_MAX) < 0 && raised && high == 3 && low == 3);
+    assert(write(stop[1], "!", 1) == 1);
+    assert(pulse(0, INT64_MAX) == 2 && !raised && high == 3);
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/"check"
+            subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I",
+                            Path(__file__).resolve().parents[1]/"firmware", "-x", "c", "-",
+                            "-Wl,--wrap=ioctl", "-o", binary], input=source, text=True, check=True)
+            subprocess.run([binary], check=True, timeout=3, cwd=folder)
+
+    def test_commissioning_jog_and_lease(self):
+        owner = "a"*32
+        session = Session("virtual", owner, self.base)
+        session.rig.speedup = 0
+
+        def wait_for(state):
+            end = time.monotonic() + 3
+            while session.state != state and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertEqual(session.state, state, session.error)
+
+        session.thread.start()
+        self.addCleanup(session.thread.join, 2)
+        self.addCleanup(session.cancel.set)
+        wait_for("ready")
+        self.assertEqual(session.report["travel_mm"], self.base["travel_mm"])
+        start = session.pulses["circle_y"]
+        with self.assertRaises(Fault):
+            session.jog("circle_y", 1, "pulse", "b"*32)
+        session.jog("circle_y", -1, "pulse", owner)
+        wait_for("ready")
+        self.assertEqual(session.pulses["circle_y"], start)
+        session.jog("circle_y", 1, "pulse", owner)
+        wait_for("ready")
+        self.assertEqual(session.snapshot()["positions"]["circle_y"], .2)
+        session.deadline = time.monotonic() - 1
+        session.renew(owner)
+        wait_for("stopped")
+        self.assertFalse(session.thread.is_alive())
+        self.assertFalse(session.snapshot()["enabled"])
+        self.assertIsNone(session.snapshot()["positions"]["circle_y"])
+        trace = session.snapshot()["trace"]
+        self.assertTrue(any(" ON" in item["reason"] for item in trace))
+        self.assertEqual(trace[-1]["reason"], session.error)
+        self.assertEqual(trace[-1]["pulses"], start + 1)
+
+    def test_gpio_session_uses_measured_profile_and_releases_enable(self):
+        source = self.base
+        cfg = simulation_settings(source)
+        rig = VirtualRig(cfg, {axis: value+6 for axis,value in source["travel_mm"].items()})
+        levels = []
+
+        class MockGPIO:
+            def __init__(self, pins, stack):
+                stack.callback(self.write, "enable", False)
+
+            def write(self, key, value):
+                levels.append((key, value))
+
+            def __getattr__(self, name):
+                return getattr(rig, name)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/".run").mkdir()
+            measurement = root/"measurement.json"
+            with patch.dict(os.environ, {"WS_REAL_MOTION":"1"}), \
+                patch("simulation.commissioning.ROOT", root), \
+                patch("simulation.commissioning.MEASURED", measurement), \
+                patch("simulation.commissioning.real_config", return_value=cfg), \
+                patch("simulation.commissioning.pin_map", return_value={}), \
+                patch("simulation.commissioning.GPIO", MockGPIO):
+                session = Session("gpio", "a"*32, source)
+                session.thread.start()
+                try:
+                    deadline = time.monotonic() + 3
+                    while session.state != "ready" and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertEqual(session.state, "ready", session.error)
+                    self.assertEqual(levels, [("enable", True)])
+                    saved = json.loads(measurement.read_text())
+                    self.assertEqual(saved["source"], "gpio")
+                    self.assertEqual(saved["travel_mm"], source["travel_mm"])
+                finally:
+                    session.cancel.set()
+                    session.thread.join(2)
+                self.assertEqual(levels, [("enable", True), ("enable", False)])
 
     def test_changed_size_two_independent_heads_and_targets(self):
         cal = Calibrator(self.io,self.cfg)

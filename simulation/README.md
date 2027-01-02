@@ -11,6 +11,10 @@ Mở `ssh://orange-pi-4-pro/home/orangepi/ws` trong Zed qua Tailscale, sau đó 
 
 ## Thao tác
 
+**Camera tự động** là nguồn mặc định của một lượt chạy và từng bước. **Giám sát → Chụp thử** dùng cùng luồng nhưng không chạy trục. Mỗi lần chụp ưu tiên camera USB đã lưu hoặc một camera USB duy nhất. Nếu thiếu camera, không mở được hoặc quá 8 giây, máy tạo khung hình ảo. Cả hai nguồn đều thử SAM 3.1 trên NPU khi đủ tài nguyên. Nếu thiếu NPU, lỗi, quá 90 giây hoặc mặt nạ rỗng, phần mô phỏng dùng tọa độ mẫu. Giám sát ghi rõ nguồn, xử lý và lý do dự phòng. Ảnh xem trước chỉ lưu trong RAM, xem qua cổng loopback.
+
+SAM tách vùng trong khung giữa ảnh (20–80% mỗi chiều). Tâm được quy đổi sang vùng gắp ảo, không phải tọa độ máy đã hiệu chuẩn. Thùng vẫn do người vận hành chọn. **Ảnh SAM · NPU** là bài thử riêng bằng ảnh mẫu, **Tọa độ mẫu** không chụp ảnh.
+
 - Khởi động ở trạng thái chờ. Toàn cảnh thể hiện khung đang lắp theo 5 ảnh. Chọn **Cụm Z**, **Đai Y** hoặc **Từ trên** để kiểm tra. Lớp dao, kẹp, vật mẫu, bàn và thùng có thể bật riêng và tự hiện khi chạy chu trình.
 - **Dừng** hoặc **Esc** hủy chu trình, dừng phát xung, tắt dao và giữ góc kẹp. **Đặt lại mô hình** trả các trục về vị trí giả lập ban đầu, mở kẹp, xóa bộ đếm và tín hiệu ép.
 - **Điều khiển** cho chọn một trong sáu trục XYZ của hai dầm. Nút dịch từng xung, 1, 10 hoặc 50 mm gửi lệnh đến firmware C. Cụm tròn có dao DC. Cụm tam giác có servo đóng/mở kẹp.
@@ -24,7 +28,17 @@ Mở `ssh://orange-pi-4-pro/home/orangepi/ws` trong Zed qua Tailscale, sau đó 
 
 Chín mốc gồm đọc mẫu, chuẩn bị, định vị dao, quay dao đồng thời hạ Z, rút dao, định vị gắp, kẹp và nâng, chuyển đến thùng, mở kẹp và nâng về. Bộ đếm tăng khi kẹp thực sự mở trên thùng trong mô hình. Mỗi lần chỉ một trục phát xung. Chạm giới hạn trong lúc hạ dao sẽ ngắt dao và hủy lượt.
 
+### SAM 3.1 theo văn bản
+
+- Trong **Giám sát**, chọn **Camera USB** hoặc **Ảnh mẫu**. Nhập tối đa 8 prompt tiếng Anh, ngăn cách bằng dấu phẩy hoặc xuống dòng, rồi đặt ngưỡng conf từ 0 đến 1. Bấm **Chụp và nhận diện** để xem các mặt nạ kèm nhãn và điểm tin cậy. Nguồn **SAM · Văn bản (NPU 336 px)** dùng kết quả trong chu trình mô phỏng.
+- Mỗi ảnh được mã hóa một lần cho cả danh sách. Khi prompt giữ nguyên, lượt tiếp theo dùng lại đặc trưng chữ. Cấu hình đã thử trên Orange Pi 4 Pro dùng VIPLite cho bộ mã hóa hình ảnh và văn bản, neck, fusion và mặt nạ. CPU giải mã truy vấn. Giám sát hiển thị thời gian suy luận của SAM.
+- **Lấp lỗ bên trong mặt nạ** xử lý các vùng nền kín sau suy luận. Giới hạn mặc định là 1.024 px² mỗi lỗ. Nhập `0` để lấp mọi lỗ kín. Phần hở nối ra ngoài và vùng đã thuộc một mặt nạ khác được giữ nguyên.
+- Nếu không có mặt nạ đạt ngưỡng hoặc camera đã chọn báo lỗi, lượt mô phỏng dừng ở bước nhận diện. Chu trình chọn mặt nạ có điểm cao nhất và dùng phép ánh xạ tọa độ mẫu của mô phỏng.
+- Cài dependencies từ `sam31/requirements-text.txt` trong môi trường `.run/sam-text`. Pi cần checkpoint `sam31/sam3.1_multiplex.pt`, bundle `sam31/SAM 3.1 Quality.nb`, các graph VIPLite văn bản dưới `sam31/text-npu/` và các graph `neck`, `fusion`, `mask` dưới `sam31/semantic-npu/`. Các graph cần tệp `.nb` và JSON cùng tên. Các tệp mô hình được lưu riêng khỏi repo.
+
 ## Tham số và cấu trúc
+
+Trong mô hình 3D, gá Xmin nằm ở đầu trái của thanh nhôm phía sau (Y nhỏ), gá Xmax ở đầu phải của thanh nhôm phía trước (Y lớn).
 
 - `config.json` chứa ước lượng khung 1.500 × 840 × 900 mm, tâm ray X cao 580 mm, hành trình XYZ 1.260 × 640 × 110 mm, 5 xung/mm, khoảng cách dầm 140 mm, góc mở/đóng 20°/85°, xung chạy dao 1.200 ms. X tăng từ trái qua phải, Y tăng từ sau ra trước, Z tăng khi hạ đầu công tác. Mốc 0 là tọa độ trong mô hình. Khởi động lại máy chủ sau khi sửa.
 - CPU 0 chạy `firmware/main.c` với cờ `WS_SIMULATION`, dùng `firmware/simulation.c`. CPU 1 chạy web, giám sát và mô hình. CPU 6–7 chạy `simulation/vision.py`. Việc chọn nhóm dựa trên `cpu_capacity`. NPU được dùng khi chọn ảnh SAM.
@@ -38,11 +52,29 @@ Trong **Hiệu chuẩn**, nhập khoảng cách cảm biến ngoài X, Y, Z củ
 
 Bộ thử ảo tách khỏi bộ đếm của lượt phân loại. Có thể dừng khi đang đo. Bỏ ép ON tại **Công tắc** trước khi đo. Hành trình chung dùng số đo ngắn hơn của từng cặp. Phần nhôm ngoài được suy ra từ phần chênh giữa khung và hành trình ban đầu. Hiệu chuẩn giới hạn chỉ đo khoảng chạy theo xung. Hệ số xung/mm, tọa độ vật, độ lệch TCP, hành trình servo và khoảng hở cần số đo riêng.
 
-### Giao tiếp máy thật trên Orange Pi 4 Pro
+### Hiệu chuẩn từ mô hình 3D
 
-`python3 -B -m simulation.calibrate` là điểm vào cục bộ cho bộ dò sáu trục. Web mô phỏng chỉ đọc kết quả đo đã hoàn tất. Chế độ camera gốc vẫn dùng firmware thử một cặp chân. Bộ dò giữ khóa `.run/supervisor.lock` để tránh chạy chung với firmware đó. Chạy lệnh trong `/home/orangepi/ws`.
+- Bấm trực tiếp lên động cơ hoặc công tắc trong mô hình. Trang **Hiệu chuẩn** mở đúng thành phần. Hộp chọn còn có STOP, mốc X và thiết lập chung. Điền STEP, DIR và xung/mm cho từng trục. Có thể tính xung/mm bằng số xung chia quãng đo thực tế. Pin âm chọn mức tích cực thấp.
+- **Đọc GPIO** mở riêng các chân cảm biến đã khai báo. Tác động từng công tắc để kiểm tra tên và mức ON/OFF. Dùng **Dừng** để đóng phiên trước khi đổi chân. Web lưu cấu hình ở `.run/motion/axis_io.json`. Nếu chưa lưu, nó đọc sơ đồ mẫu trong `firmware/axis_io.json`.
+- **Thử 6 trục ảo** và **Dò gốc và đo 6 trục thật** dùng cùng thuật toán, thứ tự dò, kiểm tra độ lặp và lệnh dịch từng xung hoặc mm. Màu đèn 3D trong phiên lấy từ bộ I/O đã chọn. Trục hiện tọa độ tính theo xung sau khi có mốc, riêng X gắp cần thêm hành trình X đã đo. Tắt phiên hoặc mất liên lạc trình duyệt sẽ ngắt phát xung và nhả ENABLE. Phiên sau tự dò lại gốc.
+- Khi thử thật xong, chọn **Kết thúc thử và đồng bộ mô hình**. Mô hình nhận hành trình chung và xung/mm riêng của từng động cơ. Bảng đo vẫn cho thấy hành trình riêng của mỗi trục và số xung lệch lặp. Việc quy đổi hình học dựa trên số đo hành trình. Tọa độ trực tiếp từ encoder, lệch TCP, camera–bàn, dao DC và servo cần cấu hình hoặc phép đo riêng.
+- Nút **Camera USB** mở danh sách thiết bị trên Pi. **Chụp kiểm tra và lưu camera** chỉ lưu sau khi đọc được ảnh qua đường dẫn ổn định `/dev/v4l/by-id` hoặc `by-path`. Lần mở camera sau ở chế độ SAM trực tiếp sẽ dùng địa chỉ đó, trừ khi đang đặt `CAMERA_INDEX`.
 
-1. Điền `firmware/axis_io.json` theo dây đã kiểm tra. Các số pin là số **vật lý 1–40**, số âm cho mức tích cực thấp. Với DIR, mức tích cực biểu thị chiều tọa độ tăng. Mỗi chân chỉ dùng một lần. Khai báo STEP, DIR, hệ số xung/mm từng trục, chân cho phép chung, tín hiệu dừng, bảo vệ va chạm, hai gốc ngoài X, mốc khoảng cách X và MIN/MAX của bốn trục Y/Z. Tệp mẫu để trống các thông số chưa xác minh. Cần quyền truy cập hai thiết bị GPIO, đúng bộ điều khiển và liên động dừng độc lập, đặc biệt với tải treo trục Z.
+Phiên web cho máy thật sử dụng cổng loopback. Khởi động như lệnh trên và thêm `WS_REAL_MOTION=1` sau khi xác nhận sơ đồ chân, quyền mở `/dev/gpiochip*` và liên động dừng tại máy. Với trục Z chịu tải, cần kiểm tra cách giữ tải khi driver nhả ENABLE. Không cần bật biến này để đọc cảm biến hoặc chạy thử ảo. **Dừng** trên web là lệnh phần mềm. Quy trình máy thật cần nút dừng khẩn độc lập tại máy.
+
+### Giao tiếp máy thật trên Orange Pi 4 Pro bằng dòng lệnh
+
+### Liên động STEP và nhật ký
+
+Khi dò hoặc dịch thử sáu trục, thư viện C kiểm tra mức GPIO, cạnh kích hoạt đang chờ, yêu cầu dừng và thời hạn ngay trước ENABLE và mỗi xung STEP. Cạnh đã nhả giữa hai lần đọc, tín hiệu dội hoặc lỗi I/O làm hủy phiên. Chỉ lùi ra khỏi công tắc đã biết theo quy trình dò. Driver không được bật nếu GPIO không hỗ trợ bắt cạnh. Biên dịch lại thư viện theo bước 4 sau khi cập nhật mã. Chế độ chỉ đọc không kiểm tra khả năng bắt cạnh của máy.
+
+Trong **Hiệu chuẩn → Nhật ký I/O**, 32 sự kiện gần nhất của phiên được giữ trong RAM, mới nhất ở trên. Thời gian tính từ khi mở phiên đến lúc phần mềm ghi nhận, không phải độ trễ điện. Số xung là cạnh STEP được ghi thành công, không xác nhận động cơ đã quay. Web không xác nhận từng xung. Dừng/Esc ngừng gia hạn và báo hủy phiên trước khi lấy khóa giám sát. Nếu mất mạng, thời hạn phiên là 5 giây kể từ lần gia hạn cuối.
+
+Linux không bảo đảm thời gian thực. Cạnh đến sau lần kiểm tra cuối vẫn có thể trùng một xung. Không dùng web làm dừng khẩn. Cần liên động phần cứng độc lập phù hợp với driver, phanh giữ tải Z và kiểm tra đồng thời tín hiệu cảm biến, STEP, ENABLE bằng máy đo khi ngắt tải trước khi vận hành. Liên động này không áp dụng cho firmware camera thử một trục.
+
+`python3 -B -m simulation.calibrate` là điểm vào dòng lệnh cho bộ dò sáu trục. Chế độ camera gốc dùng firmware thử một cặp chân. Bộ dò giữ khóa `.run/supervisor.lock` để tránh chạy chung với firmware đó. Chạy lệnh trong `/home/orangepi/ws`.
+
+1. Khai báo sơ đồ chân trong web hoặc đưa tệp riêng cho `--config`. Các số pin là số **vật lý 1–40**, số âm cho mức tích cực thấp. Với DIR, mức tích cực biểu thị chiều tọa độ tăng. Mỗi chân chỉ dùng một lần. Khai báo STEP, DIR, hệ số xung/mm từng trục, chân cho phép chung, tín hiệu dừng, bảo vệ va chạm, hai gốc ngoài X, mốc khoảng cách X và MIN/MAX của bốn trục Y/Z. Tệp mẫu để trống các thông số chưa xác minh. Cần quyền truy cập hai thiết bị GPIO, đúng bộ điều khiển và liên động dừng độc lập, đặc biệt với tải treo trục Z.
 2. Đặt `steps_per_mm` bằng số xung đã đếm chia cho quãng đường thực đo. Đặt `seek_cap_mm` theo khoảng dò tối đa xác nhận an toàn khi mất tín hiệu, `clearance_mm` theo quãng lùi đủ nhả công tắc, `repeat_mm` theo giới hạn lệch lặp. Kiểm tra tốc độ, khả năng dừng và giữ tải trước khi có tải.
 3. X cắt về trái, X gắp về phải. Mốc `x_reference` là cảm biến khoảng cách riêng tác động trước `collision`. Đo khoảng cách tâm hai dầm khi mốc tác động và nhập `reference_gap_mm`. Khi một dầm đỗ sau khi lùi, dầm kia đi tới mốc. Tổng hành trình X hữu ích bằng quãng đi đó cộng khoảng cách ở mốc. Đo hai chiều độc lập. Nếu chưa có mốc riêng thì chưa đủ tín hiệu cho quy trình tự đo X này.
 4. Kiểm tra cấu hình bằng `python3 -B -m simulation.calibrate --check`. Kiểm tra ảo bằng `python3 -B -m simulation.calibrate --virtual`. Thư viện I/O được tạo bằng `gcc -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror firmware/gpio_lines.c -o .run/motion/gpio_lines.so` trong thư mục đã chuẩn bị trên Pi. Dùng `--inputs` để chỉ đọc và thử từng cảm biến ở trạng thái ngắt tải.

@@ -30,11 +30,21 @@ def load_library():
 DTYPES = {"i8": np.int8, "i16": np.int16}
 
 
+def dtype_for(spec):
+    if spec.get("dtype") == "float16":
+        return np.float16
+    return DTYPES[spec["quantize"]["qtype"]]
+
+
 def encode(x, spec):
     if list(x.shape) != spec["shape"] or not np.isfinite(x).all():
         raise ValueError(spec["name"])
+    dtype = dtype_for(spec)
+    if dtype == np.float16:
+        if (np.abs(x) > np.finfo(np.float16).max).any():
+            raise ValueError(spec["name"])
+        return np.ascontiguousarray(x, dtype=dtype)
     q = spec["quantize"]
-    dtype = DTYPES[q["qtype"]]
     limits = np.iinfo(dtype)
     if "fl" in q:
         raw = x * (2.0 ** q["fl"])
@@ -44,8 +54,10 @@ def encode(x, spec):
 
 
 def decode(raw, spec):
-    q = spec["quantize"]
     x = raw.astype(np.float32)
+    if spec.get("dtype") == "float16":
+        return x
+    q = spec["quantize"]
     if "fl" in q:
         return x / (2.0 ** q["fl"])
     return (x - q["zero_point"]) * q["scale"]
@@ -87,10 +99,10 @@ class Npu:
         if len(inputs) != len(self.inputs):
             raise ValueError(self.path.name)
         for raw, spec in zip(inputs, self.inputs):
-            if (list(raw.shape) != spec["shape"] or raw.dtype != DTYPES[spec["quantize"]["qtype"]]
+            if (list(raw.shape) != spec["shape"] or raw.dtype != dtype_for(spec)
                     or not raw.flags.c_contiguous):
                 raise ValueError(spec["name"])
-        outputs = [np.empty(spec["shape"], DTYPES[spec["quantize"]["qtype"]]) for spec in self.outputs]
+        outputs = [np.empty(spec["shape"], dtype_for(spec)) for spec in self.outputs]
         arrays = inputs + outputs
         pointers = (ct.c_void_p * len(arrays))(*(a.ctypes.data for a in arrays))
         sizes = (ct.c_size_t * len(arrays))(*(a.nbytes for a in arrays))

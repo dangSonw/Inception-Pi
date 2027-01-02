@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import select
 import signal
 import sys
 import time
@@ -20,11 +21,20 @@ HEADER = {3:35, 5:34, 7:356, 8:358, 10:359, 11:361, 12:360, 13:364, 15:329,
           16:357, 18:354, 19:130, 21:131, 22:119, 23:129, 24:140, 26:132,
           27:37, 28:36, 29:96, 31:97, 32:101, 33:98, 35:99, 36:102, 37:100,
           38:103, 40:365}
+SAVED_WIRING = ROOT / ".run/motion/axis_io.json"
+
+
+def wiring_path():
+    return SAVED_WIRING if SAVED_WIRING.is_file() else ROOT / "firmware/axis_io.json"
 
 
 def pin_map(cfg, inputs_only=False):
     pins = {name:cfg["inputs"][name] for name in INPUTS}
-    if not inputs_only:
+    if inputs_only:
+        pins = {name: pin for name, pin in pins.items() if pin is not None}
+        if not pins:
+            raise Fault("Lưu ít nhất một chân cảm biến trước")
+    else:
         pins["enable"] = cfg["enable"]
         for a in AXES:
             for sig in ("step","dir"):
@@ -55,58 +65,117 @@ class GPIO:
         if b"xunlong,orangepi-4-pro" not in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"):
             raise Fault("Cần Orange Pi 4 Pro")
         self.lib = ctypes.CDLL(str(ROOT/".run/motion/gpio_lines.so"), use_errno=True)
+        self.motion = "enable" in pins
+        self.cancel_fd = -1
+        self.lease = lambda: math.inf
+        self.axis_deadline = lambda: math.inf
+        self.active = None
+        self.raised = ctypes.c_int()
         for name, count in (("claim",4), ("level",1), ("output_level",2)):
             func = getattr(self.lib, name)
             func.argtypes = [ctypes.c_int]*count
             func.errcheck = checked
+        if self.motion:
+            if not hasattr(self.lib, "guarded_output"):
+                raise Fault("Cần biên dịch lại gpio_lines.so trước khi bật driver")
+            integer = ctypes.c_int
+            pointer = ctypes.POINTER(integer)
+            self.lib.watch_input.argtypes = [integer]*3
+            self.lib.contact.argtypes = [integer]
+            self.lib.guarded_output.argtypes = [integer, pointer, integer, ctypes.c_uint,
+                                                integer, ctypes.c_int64, integer, pointer]
+            for func in (self.lib.watch_input, self.lib.contact, self.lib.guarded_output):
+                func.errcheck = checked
         self.lines = {}
         self.dir = {}
         for key, pin in pins.items():
             number = HEADER[abs(pin)]
             chip = int(number >= 352)
             try:
-                fd = self.lib.claim(chip, number-352*chip, int(key not in INPUTS), int(pin < 0))
+                if self.motion and key in INPUTS:
+                    fd = self.lib.watch_input(chip, number-352*chip, int(pin < 0))
+                else:
+                    fd = self.lib.claim(chip, number-352*chip, int(key not in INPUTS), int(pin < 0))
             except OSError as exc:
                 raise Fault(f"{key} · chân {abs(pin)} · {exc}") from exc
             stack.callback(os.close, fd)
             self.lines[key] = fd
         if "enable" in self.lines:
             stack.callback(self.write, "enable", False)
+            self.inputs = (ctypes.c_int * len(INPUTS))(*(self.lines[k] for k in INPUTS))
 
     def read(self):
-        return {key for key in INPUTS if self.lib.level(self.lines[key])}
+        sample = self.lib.contact if self.motion else self.lib.level
+        self.active = None
+        active = set()
+        for key in INPUTS:
+            if key not in self.lines:
+                continue
+            value = sample(self.lines[key])
+            if value == 2:
+                raise Fault("Cạnh ngắn hoặc dội tiếp điểm · " + key)
+            if value:
+                active.add(key)
+        self.active = active
+        return active
+
+    def guarded(self, key, target=None):
+        active, self.active = self.active, None
+        if active is None:
+            raise Fault("Thiếu mẫu cảm biến mới")
+        forbidden = {"collision", "estop", target}
+        if active & forbidden:
+            raise Fault("Bảo vệ tác động · " + ", ".join(sorted(active & forbidden)))
+        # Only previously observed contacts may remain active during retraction.
+        allowed = sum(1 << i for i, name in enumerate(INPUTS) if name in active)
+        deadline = self.lease()
+        if target:
+            deadline = min(deadline, self.axis_deadline())
+        limit = int(deadline * 1e9) if math.isfinite(deadline) else 2**63-1
+        reason = self.lib.guarded_output(self.lines[key], self.inputs, len(INPUTS), allowed,
+                                         self.cancel_fd, limit, int(target is not None),
+                                         ctypes.byref(self.raised))
+        if reason:
+            source = (*INPUTS, "Dừng", "Hết hạn phiên hoặc trục")[reason-1]
+            raise Fault(f"Đã chặn {key} · {source}")
 
     def write(self, key, value):
+        if value and key == "enable":
+            return self.guarded(key)
         self.lib.output_level(self.lines[key], int(value))
 
     def select(self, i):
         self.dir.pop(i, None)
 
-    def wait(self, seconds):
-        time.sleep(seconds)
+    def wait(self, seconds, target=None):
+        wake = [self.lines["estop"], self.lines["collision"]]
+        if self.cancel_fd >= 0:
+            wake.append(self.cancel_fd)
+        if target:
+            wake.append(self.lines[target])
+        end = time.monotonic() + seconds
+        if target:
+            end = min(end, self.axis_deadline())
+        # Renewing a short web lease must never shorten a slow step period.
+        while True:
+            timeout = min(end, self.lease()) - time.monotonic()
+            if timeout <= 0 or select.select(wake, [], [], timeout)[0]:
+                return
 
     def pulse(self, i, direction, period):
+        self.raised.value = 0
         axis = AXES[i]
         if self.dir.get(i) != direction:
             self.write(axis+"_dir", direction > 0)
             self.dir[i] = direction
-            time.sleep(.0001)
-        inputs = self.read()
-        if inputs & {"estop","collision"}:
-            raise Fault("Bảo vệ tác động")
+            self.wait(.0001)
         toward_home = direction == (1 if i == 3 else -1)
-        if (HOME[i] if toward_home else FAR[i]) in inputs:
-            raise Fault("Cảm biến đổi mức ngay trước xung")
-        pin = axis+"_step"
+        target = HOME[i] if toward_home else FAR[i]
         start = time.monotonic()
-        try:
-            self.write(pin, True)
-            time.sleep(.00002)
-        finally:
-            self.write(pin, False)
+        self.guarded(axis+"_step", target)
         # Any late cycle extends time rather than causing a catch-up burst.
         delay = max(.00005, start + max(.0005,period) - time.monotonic())
-        time.sleep(delay)
+        self.wait(delay, target)
 
 
 def stop(signum, frame):
@@ -131,6 +200,11 @@ def hardware(args, cfg):
                 time.sleep(.25)
             return
         cal = Calibrator(io, cfg)
+        io.axis_deadline = lambda: cal.deadline
+        io.cancel_fd, notify = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        stack.callback(os.close, io.cancel_fd)
+        stack.callback(os.close, notify)
+        stack.callback(signal.set_wakeup_fd, signal.set_wakeup_fd(notify))
         if io.read() & {"estop","collision"}:
             raise Fault("Bảo vệ đang tác động")
         io.write("enable",True)
@@ -152,7 +226,7 @@ def main():
     group.add_argument("--virtual", action="store_true", help="simulated switches, no GPIO")
     group.add_argument("--inputs", action="store_true", help="sample only input pins")
     group.add_argument("--measure",action="store_true", help="enable drivers and seek hardware sensors")
-    ap.add_argument("--config",type=Path,default=ROOT/"firmware/axis_io.json")
+    ap.add_argument("--config",type=Path,default=wiring_path())
     ap.add_argument("--target", nargs=2, metavar=("AXIS","MM"))
     args = ap.parse_args()
     if args.target and not (args.measure or args.virtual):

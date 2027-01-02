@@ -21,7 +21,7 @@ from app.quality import QualityWorker
 from model_cache import cached_unpack
 
 MODEL = ROOT / "sam31" / "SAM 3.1 Quality.nb"
-CAMERA = int(os.environ.get("CAMERA_INDEX", "0"))
+from simulation.usb_camera import camera_source
 DEFAULT_BOX = [0.2, 0.2, 0.8, 0.8]
 
 
@@ -88,12 +88,13 @@ def main():
         stage("model_init")
         model = QualityWorker(MODEL, cached_unpack)
         stage("camera_open")
-        camera = cv2.VideoCapture(CAMERA, cv2.CAP_V4L2)
+        source = camera_source()
+        camera = cv2.VideoCapture(source, cv2.CAP_V4L2)
         camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         if not camera.isOpened():
-            raise RuntimeError(f"Cannot open /dev/video{CAMERA}")
+            raise RuntimeError(f"Cannot open USB camera {source}")
         seq = 0
         while True:
             stage("capture", seq=seq)

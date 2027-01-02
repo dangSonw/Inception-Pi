@@ -50,20 +50,22 @@ def load_config(saved=True):
             record = json.loads(PROFILE.read_text(encoding="utf-8"))
             cfg["collision_gap_mm"] = max(cfg["collision_gap_mm"], record["collision_gap_mm"])
             cfg = resized(cfg, record["travel_mm"])
+            if record.get("axis_steps_per_mm"):
+                cfg["axis_steps_per_mm"] = record["axis_steps_per_mm"]
     return cfg
 
 
 class Plant:
     def __init__(self, config):
         self.cfg = config
-        self.scale = [config["steps_per_mm"][axis[-1]] for axis in AXES]
+        self.scale = [config.get("axis_steps_per_mm", {}).get(axis, config["steps_per_mm"][axis[-1]]) for axis in AXES]
         self.maximum = [math.floor(config["travel_mm"][name[-1]] * scale + 1e-8)
                         for name, scale in zip(AXES, self.scale)]
         self.gap = math.ceil(config["collision_gap_mm"] * self.scale[0] - 1e-8)
-        self.initial = [round(v * s) for v, s in zip(config["initial_mm"], self.scale)]
+        self.initial = [min(limit, round(v * s)) for v, s, limit in zip(config["initial_mm"], self.scale, self.maximum)]
         if any(p > limit for p, limit in zip(self.initial, self.maximum)):
             raise ValueError("Initial position exceeds the last whole step")
-        if self.initial[3] - self.initial[0] < self.gap or self.maximum[0] - self.gap < 3:
+        if self.bridge_gap(self.initial) < self.cfg["collision_gap_mm"] - 1e-8 or self.maximum[0] - self.gap < 3:
             raise ValueError("Check initial spacing and collision gap")
         # The knife parks left of every drop point. Quantise everything to pulses.
         self.park = min(round(self.maximum[0] * .03), (self.maximum[0] - self.gap) // 8)
@@ -107,10 +109,16 @@ class Plant:
         for i, axis in enumerate(AXES):
             states[axis + "_min"] = self.pos[i] <= 0
             states[axis + "_max"] = self.pos[i] >= self.maximum[i]
-        states["collision"] = self.pos[3] - self.pos[0] <= self.gap
+        states["collision"] = self.bridge_gap(self.pos) <= self.cfg["collision_gap_mm"] + 1e-8
         for key in self.forced:
             states[key] = True
         return states
+
+    def bridge_gap(self, positions):
+        return positions[3]/self.scale[3] - positions[0]/self.scale[0]
+
+    def grip_steps(self, steps, coordinate):
+        return min(self.maximum[coordinate+3], round(steps*self.scale[coordinate+3]/self.scale[coordinate]))
 
     def step(self, index, direction):
         target = self.pos[index] + direction
@@ -118,7 +126,8 @@ class Plant:
         if not 0 <= target <= self.maximum[index] or switch in self.forced:
             return "limit"
         if (index == 0 and direction > 0) or (index == 3 and direction < 0):
-            if self.pos[3] - self.pos[0] <= self.gap or "collision" in self.forced:
+            next_gap = self.bridge_gap(self.pos) - 1/self.scale[index]
+            if next_gap < self.cfg["collision_gap_mm"] - 1e-8 or "collision" in self.forced:
                 return "collision"
         self.pos[index] = target
         self.pulses[index] += 1
@@ -132,11 +141,14 @@ class Plant:
         if kind != "servo":
             return
         if self.angle == self.cfg["servo_closed_deg"]:
-            if self.item == "tray" and self.pos[3:] == [self.pick_x, self.pick_y, self.depth]:
+            if self.item == "tray" and self.pos[3:] == [
+                self.grip_steps(self.pick_x, 0), self.grip_steps(self.pick_y, 1), self.grip_steps(self.depth, 2)
+            ]:
                 self.item = "held"
         elif self.item == "held":
-            if self.pos[3] in self.bins and self.pos[4] == self.bin_y:
-                index = self.bins.index(self.pos[3])
+            bins = [self.grip_steps(value, 0) for value in self.bins]
+            if self.pos[3] in bins and self.pos[4] == self.grip_steps(self.bin_y, 1):
+                index = bins.index(self.pos[3])
                 self.counts[index] += 1
                 self.dropped_bin = index + 1
                 self.item = "bin"
@@ -149,7 +161,7 @@ class Plant:
             "pulses": dict(zip(AXES, self.pulses)),
             "directions": dict(zip(AXES, self.directions)),
             "switches": self.switches(), "forced": sorted(self.forced),
-            "gap_mm": (self.pos[3] - self.pos[0]) / self.scale[0],
+            "gap_mm": self.bridge_gap(self.pos),
             "dc_on": self.dc, "servo_deg": self.angle,
             "piece": {"state": self.item, "cut": self.cut, "bin": self.dropped_bin,
                       "x": self.pick_x / self.scale[0], "y": self.pick_y / self.scale[1]},
