@@ -24,7 +24,7 @@ function lights(scene) {
   scene.add(rim);
 }
 
-export async function createScene(container, read) {
+export async function createScene(container, read, selectComponent = openComponent) {
   const parts = await loadParts(read);
   const {config, layout} = state.status;
   const renderer = new THREE.WebGLRenderer({antialias: true, alpha: false, powerPreference: 'high-performance'});
@@ -39,6 +39,7 @@ export async function createScene(container, read) {
   lights(scene);
   const {dims, station} = makeWorld(scene, config, layout);
   const fixture = document.getElementById('fixture');
+  const hardware = state.status.mode === 'hardware';
   let previousPhase = '';
   const switches = {};
   const cut = gantry(scene, dims, parts, switches, 'circle');
@@ -64,7 +65,7 @@ export async function createScene(container, read) {
         visible &&= object.visible;
       }
       if (visible) {
-        if (component) openComponent(component);
+        if (component) selectComponent(component);
         break;
       }
     }
@@ -88,17 +89,20 @@ export async function createScene(container, read) {
     interpolate(dt);
     cut.move(state.position);
     grip.move(state.position);
-    const phase = state.status.cycle.phase;
-    if (phase !== previousPhase && (phase === 'running' || phase === 'paused')) fixture.checked = true;
-    previousPhase = phase;
-    station.visible = fixture.checked;
-    animateTools(state.status, state.position, state.connected ? dt : 0, fixture.checked);
+    if (!hardware) {
+      const phase = state.status.cycle.phase;
+      if (phase !== previousPhase && (phase === 'running' || phase === 'paused')) fixture.checked = true;
+      previousPhase = phase;
+    }
+    station.visible = hardware || fixture.checked;
+    animateTools(state.status, state.position, state.connected ? dt : 0, station.visible);
     const session = state.status.commissioning;
     const isCommissioning = activeStates.includes(session?.state);
     for (const [key, led] of Object.entries(switches)) {
       const input = key === 'circle_x_max' || key === 'triangle_x_min' ? 'x_reference' : key;
-      const triggered = isCommissioning ? session.signals[input] : state.status.switches[key];
-      led.color.setHex(triggered === undefined ? 0x8894a0 : triggered ? 0xffc200 : 0xd53113);
+      const triggered = !state.connected ? null : hardware ? state.status.switches[input] :
+        isCommissioning ? session.signals[input] : state.status.switches[key];
+      led.color.setHex(triggered == null ? 0x8894a0 : triggered ? 0xffc200 : 0xd53113);
       led.emissive.setHex(triggered ? 0xe24508 : 0x280200);
     }
     camera.update(dt);

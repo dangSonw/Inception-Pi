@@ -20,6 +20,7 @@ STATIC = {"/" + p.name: (p, "text/javascript; charset=utf-8") for p in HERE.glob
 STATIC.update({"/parts/" + p.name: (p, "model/stl") for p in (HERE / "parts").glob("*.STL")})
 STATIC.update({"/fonts/" + p.name: (p, "font/woff2") for p in (HERE / "fonts").glob("*.woff2")})
 STATIC["/style.css"] = (HERE / "style.css", "text/css; charset=utf-8")
+STATIC["/hardware.css"] = (HERE / "hardware.css", "text/css; charset=utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -59,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self.reply(runtime.snapshot())
         elif path in ("/", "/index.html"):
-            page = (HERE / "index.html").read_text(encoding="utf-8")
+            page = (HERE / ("hardware.html" if getattr(runtime, "hardware", False) else "index.html")).read_text(encoding="utf-8")
             self.send_body(200, page.replace("__TOKEN__", TOKEN).encode(), "text/html; charset=utf-8")
         elif path in ("/preview.jpg", "/usb-preview.jpg") and self.server.server_address[0] != "127.0.0.1":
             self.send_body(403, b"Local preview only")
@@ -79,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": "Hãy tải lại trang để kết nối phiên mới"}, 403)
             return
         runtime = self.server.runtime
+        if getattr(runtime, "hardware", False) and self.server.server_address[0] != "127.0.0.1":
+            self.reply({"error": "Điều khiển GPIO qua cổng loopback của Pi"}, 403)
+            return
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 4096:
@@ -106,15 +110,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": str(exc)}, 400)
 
 
-def main(control_server_factory=None):
+def main(control_server_factory=None, hardware=False):
     RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (RUN / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stopped = threading.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stopped.set())
-        runtime = Runtime(load_config())
-        threading.Thread(target=runtime.unix.serve_forever, daemon=True).start()
+        runtime = Runtime(load_config(), hardware=hardware)
+        if runtime.unix:
+            threading.Thread(target=runtime.unix.serve_forever, daemon=True).start()
         active = []
         try:
             if control_server_factory:
@@ -127,7 +132,7 @@ def main(control_server_factory=None):
                 server.runtime = runtime
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 active.append(server)
-                print("Simulation listening on", server.server_address, flush=True)
+                print("GPIO" if hardware else "Simulation", "listening on", server.server_address, flush=True)
             while not stopped.wait(.05):
                 runtime.monitor()
         finally:

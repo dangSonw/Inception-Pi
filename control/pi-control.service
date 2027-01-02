@@ -1,0 +1,14 @@
+[Unit]
+Description=Pi Control GPIO
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ws
+Environment=WS_GPIO_ONLY=1 WS_GPIO_OUTPUTS=1 WEB_IPV4= WEB_IPV6= WEB_PORT=8080
+ExecStart=/usr/bin/python3 -B %h/ws/control/main.py
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

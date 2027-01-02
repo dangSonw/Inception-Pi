@@ -160,13 +160,16 @@ class Controller:
             return
         if action == "commission_start":
             mode = data["mode"]
-            if mode not in ("virtual", "inputs", "gpio"):
+            if mode not in ("virtual", "inputs", "gpio", "signal"):
                 raise ValueError("Nguồn I/O không hợp lệ")
             if mode == "gpio" and data.get("confirmed") is not True:
                 raise ValueError("Xác nhận đã kiểm tra máy tại chỗ")
+            if mode == "signal" and data.get("confirmed") is not True:
+                raise ValueError("Xác nhận đã ngắt nguồn động lực")
             if self.plant.forced or self.plant.item == "held" or self.workers.scanning:
                 raise ValueError("Bỏ ép công tắc, thả vật và chờ thị giác")
-            self.session = Session(mode, data["owner"], self.plant.cfg)
+            self.session = Session(mode, data["owner"], self.plant.cfg,
+                                   data.get("target"), data.get("direction"))
             self.session.thread.start()
             return
         if action == "usb_refresh":

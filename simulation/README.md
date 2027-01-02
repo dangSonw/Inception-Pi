@@ -1,5 +1,21 @@
 # Mô phỏng I/O máy phân loại rác
 
+## Pi Control cho GPIO
+
+Chế độ GPIO chạy giao diện điều khiển sáu trục, dao, servo và camera USB.
+Cài đặt lưu tại `/home/orangepi/ws/axis_io.json`. Nếu mới chuyển từ bản cũ,
+hãy sao chép `/home/orangepi/ws/.run/motion/axis_io.json` sang vị trí mới.
+Khi chưa có tệp cục bộ, chương trình dùng mẫu `firmware/axis_io.json`.
+Cài các thư viện trong `simulation/requirements-motion.txt` vào
+`.run/motion-lib/vendor` hoặc môi trường Python hệ thống.
+
+Dịch vụ người dùng được định nghĩa tại `control/pi-control.service`.
+Tài khoản `orangepi` cần bật linger để dịch vụ chạy ngay khi Pi khởi động.
+Cài bằng `systemctl --user enable --now /home/orangepi/ws/control/pi-control.service`
+sau khi dừng Pi Control đang mở thủ công, nếu có. Giao diện nghe trên
+`127.0.0.1:8080` của Pi. Dịch vụ khởi động ở trạng thái chờ lệnh, không tự
+phát STEP hay PWM.
+
 Tại terminal Zed của Orange Pi, chạy một phiên trong thư mục dự án.
 
 ```sh
@@ -55,7 +71,7 @@ Bộ thử ảo tách khỏi bộ đếm của lượt phân loại. Có thể d
 ### Hiệu chuẩn từ mô hình 3D
 
 - Bấm trực tiếp lên động cơ hoặc công tắc trong mô hình. Trang **Hiệu chuẩn** mở đúng thành phần. Hộp chọn còn có STOP, mốc X và thiết lập chung. Điền STEP, DIR và xung/mm cho từng trục. Có thể tính xung/mm bằng số xung chia quãng đo thực tế. Pin âm chọn mức tích cực thấp.
-- **Đọc GPIO** mở riêng các chân cảm biến đã khai báo. Tác động từng công tắc để kiểm tra tên và mức ON/OFF. Dùng **Dừng** để đóng phiên trước khi đổi chân. Web lưu cấu hình ở `.run/motion/axis_io.json`. Nếu chưa lưu, nó đọc sơ đồ mẫu trong `firmware/axis_io.json`.
+- **Đọc GPIO** mở riêng các chân cảm biến đã khai báo. Tác động từng công tắc để kiểm tra tên và mức ON/OFF. Dùng **Dừng** để đóng phiên trước khi đổi chân. Web lưu cấu hình ở `axis_io.json` tại thư mục dự án. Nếu chưa lưu, nó đọc sơ đồ mẫu trong `firmware/axis_io.json`.
 - **Thử 6 trục ảo** và **Dò gốc và đo 6 trục thật** dùng cùng thuật toán, thứ tự dò, kiểm tra độ lặp và lệnh dịch từng xung hoặc mm. Màu đèn 3D trong phiên lấy từ bộ I/O đã chọn. Trục hiện tọa độ tính theo xung sau khi có mốc, riêng X gắp cần thêm hành trình X đã đo. Tắt phiên hoặc mất liên lạc trình duyệt sẽ ngắt phát xung và nhả ENABLE. Phiên sau tự dò lại gốc.
 - Khi thử thật xong, chọn **Kết thúc thử và đồng bộ mô hình**. Mô hình nhận hành trình chung và xung/mm riêng của từng động cơ. Bảng đo vẫn cho thấy hành trình riêng của mỗi trục và số xung lệch lặp. Việc quy đổi hình học dựa trên số đo hành trình. Tọa độ trực tiếp từ encoder, lệch TCP, camera–bàn, dao DC và servo cần cấu hình hoặc phép đo riêng.
 - Nút **Camera USB** mở danh sách thiết bị trên Pi. **Chụp kiểm tra và lưu camera** chỉ lưu sau khi đọc được ảnh qua đường dẫn ổn định `/dev/v4l/by-id` hoặc `by-path`. Lần mở camera sau ở chế độ SAM trực tiếp sẽ dùng địa chỉ đó, trừ khi đang đặt `CAMERA_INDEX`.

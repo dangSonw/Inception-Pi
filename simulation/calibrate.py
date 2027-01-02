@@ -21,11 +21,23 @@ HEADER = {3:35, 5:34, 7:356, 8:358, 10:359, 11:361, 12:360, 13:364, 15:329,
           16:357, 18:354, 19:130, 21:131, 22:119, 23:129, 24:140, 26:132,
           27:37, 28:36, 29:96, 31:97, 32:101, 33:98, 35:99, 36:102, 37:100,
           38:103, 40:365}
-SAVED_WIRING = ROOT / ".run/motion/axis_io.json"
+SAVED_WIRING = ROOT / "axis_io.json"
+LEGACY_WIRING = ROOT / ".run/motion/axis_io.json"
+STEP_TEST_SETTINGS = {
+    "test_steps": (64, 1, 1000),
+    "test_speed": (80, 5, 500),
+    "test_accel": (160, 10, 5000),
+    "test_jerk": (800, 100, 50000),
+    "test_pulse_us": (50, 10, 500),
+}
+SERVO_TEST_SETTINGS = {"servo_us": (1500, 1000, 2000)}
 
 
 def wiring_path():
-    return SAVED_WIRING if SAVED_WIRING.is_file() else ROOT / "firmware/axis_io.json"
+    for path in (SAVED_WIRING, LEGACY_WIRING):
+        if path.is_file():
+            return path
+    return ROOT / "firmware/axis_io.json"
 
 
 def pin_map(cfg, inputs_only=False):
@@ -44,11 +56,22 @@ def pin_map(cfg, inputs_only=False):
         raise Fault("Thiếu hoặc sai chân vật lý · " + ", ".join(missing))
     if len(set(map(abs,pins.values()))) != len(pins):
         raise Fault("Trùng chân vật lý")
+    if not inputs_only and 15 in map(abs, pins.values()) and not cfg.get("pin15_verified"):
+        raise Fault("Cần xác nhận tín hiệu tại chân vật lý 15 trước khi chạy trục có tải")
     return pins
 
 
 def real_config(path):
     cfg = json.loads(path.read_text(encoding="utf-8"))
+    for output in ("cutter_pwm", "servo_pwm"):
+        cfg.setdefault(output, None)
+    for axis in cfg["axes"].values():
+        axis.setdefault("driver_pulses_rev", None)
+        axis.setdefault("driver_current_a", None)
+        for name, (default, _, _) in STEP_TEST_SETTINGS.items():
+            axis.setdefault(name, default)
+    for name, (default, _, _) in SERVO_TEST_SETTINGS.items():
+        cfg.setdefault(name, default)
     cfg["steps_per_mm"] = {a:cfg["axes"][a]["steps_per_mm"] for a in AXES}
     return cfg
 

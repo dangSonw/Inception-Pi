@@ -132,9 +132,11 @@ def web_servers(supervisor, handler_factory=handler):
 
 
 def main():
-    if os.environ.get("WS_SIM_ONLY") == "1":
+    hardware = os.environ.get("WS_GPIO_ONLY") == "1"
+    if hardware or os.environ.get("WS_SIM_ONLY") == "1":
         from simulation.main import main as simulation_main, Handler as SimulationHandler
-        simulation_main(control_server_factory=lambda: web_servers(None, lambda _: SimulationHandler))
+        simulation_main(control_server_factory=lambda: web_servers(None, lambda _: SimulationHandler),
+                        hardware=hardware)
         return
     supervisor = Supervisor()
     servers = web_servers(supervisor)

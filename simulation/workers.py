@@ -76,13 +76,19 @@ def build_firmware():
 
 
 class Runtime:
-    def __init__(self, cfg):
+    def __init__(self, cfg, hardware=False):
         high, low = cpu_groups()
         self.web_cpu = low[1] if len(low) > 1 else low[0]
         os.sched_setaffinity(0, {self.web_cpu})
         self.lock = threading.RLock()
-        self.control = Controller(self, cfg)
-        self.workers = {"io": Worker("io", low[:1]), "vision": Worker("vision", high)}
+        self.hardware = hardware
+        if hardware:
+            from .hardware import HardwareController
+            self.control = HardwareController(self, cfg)
+            self.workers = {"vision": Worker("vision", high)}
+        else:
+            self.control = Controller(self, cfg)
+            self.workers = {"io": Worker("io", low[:1]), "vision": Worker("vision", high)}
         self.metrics = Metrics()
         self.guard = MemoryGuard()
         self.npu_files = (Path("/dev/vipcore"), ROOT / "sam31/SAM 3.1 Quality.nb",
@@ -91,11 +97,13 @@ class Runtime:
         self.preview = None
         self.preview_id = 0
         self.vision_channel = None
-        self.binary = build_firmware()
-        self.io_path, self.cmd_path = RUN / "io.sock", RUN / "firmware.sock"
-        self.io_path.unlink(missing_ok=True)
-        self.unix = UnixServer(str(self.io_path), IOHandler)
-        self.unix.runtime = self
+        self.unix = None
+        if not hardware:
+            self.binary = build_firmware()
+            self.io_path, self.cmd_path = RUN / "io.sock", RUN / "firmware.sock"
+            self.io_path.unlink(missing_ok=True)
+            self.unix = UnixServer(str(self.io_path), IOHandler)
+            self.unix.runtime = self
         self.closed = False
 
     @property
@@ -233,6 +241,8 @@ class Runtime:
 
     def monitor(self):
         with self.lock:
+            if self.hardware:
+                self.control.poll()
             now = time.monotonic()
             pids = {"control": os.getpid()}
             for name, worker in self.workers.items():
@@ -294,7 +304,10 @@ class Runtime:
                 self.terminate(worker)
         if session and session.thread.is_alive():
             session.thread.join()
-        self.unix.shutdown()
-        self.unix.server_close()
-        self.io_path.unlink(missing_ok=True)
-        self.cmd_path.unlink(missing_ok=True)
+        if self.hardware:
+            self.control.close_inputs()
+        if self.unix:
+            self.unix.shutdown()
+            self.unix.server_close()
+            self.io_path.unlink(missing_ok=True)
+            self.cmd_path.unlink(missing_ok=True)

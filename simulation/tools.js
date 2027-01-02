@@ -104,6 +104,8 @@ export function tools(scene, cuttingHead, grippingHead, config, dims) {
   const grippingTool = group(grippingHead);
   const spin = cutter(cuttingTool);
   const grasp = gripper(grippingTool, config);
+  const servoLamp = new THREE.MeshStandardMaterial({color: 0x204c4b});
+  const servoIndicator = cylinder(grippingTool, 4, 129, 28, 4, 3, servoLamp, 'z');
   for (const root of [cuttingTool,grippingTool]) {
     box(root, 0, 146, 0, 32, 10, 20, mat.nickel);
     box(root, 0, 163, 20, 30, 30, 4, mat.plate);
@@ -115,6 +117,14 @@ export function tools(scene, cuttingHead, grippingHead, config, dims) {
   return (state, positions, dt, enabled) => {
     cuttingTool.visible = grippingTool.visible = item.visible = enabled;
     if (!enabled) return;
+    servoIndicator.visible = state.mode === 'hardware';
+    if (state.mode === 'hardware') {
+      item.visible = false;
+      spin(dt > 0 && state.dc_on, 0);
+      servoLamp.emissive.setHex(dt > 0 && state.pwm.servo_pwm != null ? 0x32e0a3 : 0x05150f);
+      grasp(positions.servo);
+      return;
+    }
     spin(state.dc_on, dt);
     grasp(positions.servo);
     const part = state.piece;

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi Control</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./hardware.css">
+  <script>window.SIM_TOKEN='__TOKEN__';</script>
+  <script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+  <script type="module" src="./hardware.js"></script>
+</head>
+<body class="hardware">
+  <header>
+    <div class="brand"><i class="logo" aria-hidden="true"><i></i></i>Pi Control</div>
+    <span id="connection" class="connection"><i class="led"></i><span>Đang kết nối</span></span>
+    <button id="stop"><i aria-hidden="true"></i>Dừng <kbd>Esc</kbd></button>
+  </header>
+  <main>
+    <section id="view" aria-label="Mô hình 3D">
+      <div id="loading">Đang tải mô hình 3D…</div>
+      <div id="positionHint" class="floating"></div>
+    </section>
+    <aside>
+      <p id="notice" role="alert" hidden></p>
+      <section aria-label="Trục">
+        <table>
+          <thead><tr><th>Trục</th><th>Vị trí mm</th><th>Xung ±</th><th>DIR</th></tr></thead>
+          <tbody id="axes"></tbody>
+        </table>
+        <div class="pair jog">
+          <button id="minus" disabled>− X cắt</button>
+          <button id="plus" class="primary" disabled>+ X cắt</button>
+        </div>
+        <p id="axisSignal" role="status"></p>
+      </section>
+      <div class="tool-row"><span id="dcState">DC cắt</span><button id="cut" disabled>Quay dao</button></div>
+      <div class="tool-row"><span id="servoState">Servo gắp</span><button id="servo" disabled>Phát PWM</button></div>
+      <details id="inputPanel">
+        <summary>Tín hiệu vào <span id="inputsSummary"></span></summary>
+        <ul id="inputs"></ul>
+      </details>
+      <details id="settingsPanel">
+        <summary>Cài đặt</summary>
+        <select id="settingsTarget" aria-label="Thiết bị hoặc chân tín hiệu"></select>
+        <form id="settings" class="cal-fields"></form>
+        <form id="reference" class="cal-fields" hidden>
+          <label>Vị trí hiện tại (mm)<input name="position" type="number" min="0" step="any" required></label>
+          <button>Đặt mốc</button>
+        </form>
+      </details>
+      <details id="cameraPanel">
+        <summary>Camera USB</summary>
+        <form id="camera" class="cal-fields">
+          <label>Prompt <textarea name="prompts" rows="2" required>paper wrapper, foil packet</textarea></label>
+          <label>Ngưỡng conf <input name="conf" type="number" min="0" max="1" step=".01" value=".50" required></label>
+          <label class="mask-fill"><input name="fill" type="checkbox"> Lấp lỗ mặt nạ</label>
+          <label id="holeLimit" hidden>Diện tích lỗ tối đa (px²)<input name="area" type="number" min="0" max="307200" value="1024" required></label>
+          <button>Nhận diện</button>
+        </form>
+        <p id="visionStatus" role="status"></p>
+        <img id="preview" alt="Mặt nạ nhận diện" hidden>
+        <ul id="masks" class="mask-results" hidden></ul>
+      </details>
+    </aside>
+  </main>
+</body>
+</html>

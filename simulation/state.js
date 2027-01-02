@@ -12,6 +12,14 @@ export const state = {
 };
 
 export function ingest(status) {
+  if (status.mode === 'hardware') {
+    state.position = Object.fromEntries(axes.map((axis, i) =>
+      [axis, status.positions_mm[axis] ?? status.config.initial_mm[i]]));
+    state.position.servo = status.config.servo_open_deg;
+    state.connected = true;
+    state.status = status;
+    return;
+  }
   const position = {...status.positions_mm, servo: status.servo_deg};
   const commissioning = activeStates.includes(status.commissioning?.state);
   if (!state.position || (!commissioning && (!state.connected || (!status.moving && status.reason === 'ready')))) {
@@ -24,7 +32,7 @@ export function ingest(status) {
 // Interpolate readings between HTTP updates, without inventing additional steps.
 export function interpolate(dt) {
   const status = state.status;
-  if (!status || !state.connected) return;
+  if (!status || !state.connected || status.mode === 'hardware') return;
   const blend = 1 - Math.exp(-dt / .088);
   for (const key of [...axes, 'servo']) {
     let value = key === 'servo' ? status.servo_deg : status.positions_mm[key];

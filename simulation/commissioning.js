@@ -11,6 +11,7 @@ const components = {machine:'Thiết lập chung', ...Object.fromEntries(axes.ma
   ...sensors, camera:'Camera USB'};
 const general = [
   ['enable','Chân ENABLE chung'], ['reference_gap_mm','Khoảng cách tại mốc X (mm)'],
+  ['cutter_pwm','Chân PWM DC cắt'], ['servo_pwm','Chân PWM servo gắp'],
   ['collision_gap_mm','Khoảng cách bảo vệ (mm)'], ['clearance_mm','Khoảng lùi (mm)'],
   ['seek_cap_mm.x','Dò tối đa X (mm)'], ['seek_cap_mm.y','Dò tối đa Y (mm)'],
   ['seek_cap_mm.z','Dò tối đa Z (mm)'], ['search_mm_s','Tốc độ dò (mm/s)'],
@@ -28,6 +29,7 @@ export function releaseLease() {
   owned = false;
 }
 let formKey = '';
+let signalFormKey = '';
 let cameraKey = '';
 let preview = null;
 let send;
@@ -64,7 +66,8 @@ function fields(wiring) {
   form.replaceChildren();
   if (selected === 'camera') return;
   if (axes.includes(selected)) {
-    const entries = [['step','Chân STEP'], ['dir','Chân DIR'], ['steps_per_mm','Xung/mm']];
+    const entries = [['step','Chân STEP'], ['dir','Chân DIR'], ['steps_per_mm','Xung/mm'],
+      ['driver_pulses_rev','Xung/vòng đã cài trên driver'], ['driver_current_a','Dòng đã cài trên driver (A)']];
     for (const [key, label] of entries) addField(form, selected + '.' + key, label, wiring.axes[selected][key]);
     const ratio = document.createElement('button');
     ratio.type = 'button';
@@ -92,21 +95,32 @@ export function initCommissioning(action) {
   send = action;
   for (const [id, label] of Object.entries(components)) byId('commissionPart').add(new Option(label,id));
   byId('commissionPart').onchange = event => openComponent(event.target.value);
-  byId('commissionFields').onsubmit = event => {
+  const saveFields = event => {
     event.preventDefault();
     const changes = Object.fromEntries(Array.from(new FormData(event.target), ([key,value]) =>
       [key, value === '' ? null : Number(value)]));
     send({action:'configure_io', changes});
   };
-  const start = async mode => {
-    const confirmed = mode !== 'gpio' || confirm('Máy sẽ tự dò sáu trục. Xác nhận bạn đang tại máy, đã kiểm tra chiều và công tắc, vùng chạy trống và có thể dùng nút dừng khẩn tại máy.');
+  byId('commissionFields').onsubmit = saveFields;
+  byId('signalForm').onsubmit = saveFields;
+  const start = async (mode, target, direction) => {
+    let confirmed = true;
+    if (mode === 'gpio') {
+      confirmed = confirm('Máy sẽ tự dò sáu trục. Xác nhận bạn đang tại máy, đã kiểm tra chiều và công tắc, vùng chạy trống và có thể dùng nút dừng khẩn tại máy.');
+    } else if (mode === 'signal') {
+      confirmed = confirm('Xác nhận đã ngắt nguồn động lực của sáu driver, DC cắt và servo. Pi sẽ phát chuỗi STEP hoặc một đợt PWM ngắn để đo tại chân.');
+    }
     if (!confirmed) return;
     const before = stops;
-    owned = await send({action:'commission_start', mode, owner, confirmed}) && before === stops;
+    owned = await send({action:'commission_start', mode, owner, confirmed, target, direction}) && before === stops;
   };
   byId('commissionInputs').onclick = () => start('inputs');
   byId('commissionVirtual').onclick = () => start('virtual');
   byId('commissionReal').onclick = () => start('gpio');
+  byId('signalNegative').onclick = () => start('signal', selected, -1);
+  byId('signalPositive').onclick = () => start('signal', selected, 1);
+  byId('signalCutter').onclick = () => start('signal', 'cutter_pwm');
+  byId('signalServo').onclick = () => start('signal', 'servo_pwm');
   for (const button of byId('commissionJog').querySelectorAll('button')) {
     button.onclick = () => send({action:'commission_jog', owner, axis:selected,
       delta:Number(button.dataset.jog), unit:button.dataset.unit});
@@ -128,6 +142,43 @@ export function updateCommissioning(status, canStart) {
   byId('commissionInputs').disabled = byId('commissionVirtual').disabled = !canStart || active;
   byId('commissionReal').disabled = !canStart || active || !status.real_motion;
   byId('commissionReal').title = status.real_motion ? '' : 'Chưa bật WS_REAL_MOTION trên Pi';
+  const axis = status.wiring.axes[selected];
+  const testing = !canStart || active;
+  const signalForm = byId('signalForm');
+  const stepFields = [['test_steps','Số xung mỗi lượt'], ['test_speed','Vận tốc tối đa (xung/s)'],
+    ['test_accel','Gia tốc tối đa (xung/s²)'], ['test_jerk','Jerk tối đa (xung/s³)'],
+    ['test_pulse_us','Độ rộng STEP (µs)']];
+  const keyForSignals = JSON.stringify([selected, axis, status.wiring.servo_us]);
+  if (keyForSignals !== signalFormKey) {
+    signalFormKey = keyForSignals;
+    signalForm.replaceChildren();
+    if (axis) {
+      for (const [key, label] of stepFields) {
+        addField(signalForm, selected + '.' + key, label, axis[key]);
+      }
+    }
+    addField(signalForm, 'servo_us', 'Độ rộng xung thử servo (µs)', status.wiring.servo_us);
+    const save = document.createElement('button');
+    save.textContent = 'Lưu thông số phát xung';
+    signalForm.append(save);
+  }
+  signalForm.querySelectorAll('input,button').forEach(node => { node.disabled = testing; });
+  byId('signalSteps').hidden = !axis;
+  byId('signalNegative').disabled = byId('signalPositive').disabled = testing || !axis?.step || !axis?.dir;
+  byId('signalCutter').disabled = testing || !status.wiring.cutter_pwm;
+  byId('signalServo').disabled = testing || !status.wiring.servo_pwm;
+  const pins = axis ? `PUL ${axis.step ?? '—'} / DIR ${axis.dir ?? '—'}` : 'Chọn trục để thử STEP/DIR';
+  byId('signalPins').textContent = `${pins} · DC ${status.wiring.cutter_pwm ?? '—'} · Servo ${status.wiring.servo_pwm ?? '—'}`;
+  const result = session?.probe;
+  let measured = '';
+  if (result?.step) {
+    measured = `${result.pulses} xung · STEP chân ${result.step} · DIR chân ${result.dir}: ${result.dir_level} · ${result.elapsed_s} s · ${result.planner} / ${result.driver}`;
+    if (result.peak_steps_s != null) measured += ` · Đỉnh ${result.peak_steps_s} xung/s`;
+    if (result.dir === 15 || result.step === 15) measured += ' · Đối chiếu PK9/PK24 bằng máy đo tại chân 15';
+  } else if (result?.pin) {
+    measured = `Chân ${result.pin} · ${1e9/result.period_ns} Hz · Xung ${result.duty_ns/1000} µs · ${result.driver}`;
+  }
+  byId('signalReadback').textContent = measured || (session?.mode === 'signal' ? session.error : '');
   byId('commissionJog').hidden = !axes.includes(selected);
   byId('commissionJog').querySelectorAll('button').forEach(button => {
     button.disabled = !state.connected || !owned || session?.state !== 'ready' || state.pending;
@@ -136,9 +187,10 @@ export function updateCommissioning(status, canStart) {
   const signals = Object.entries(session?.signals || {}).filter(([key,value]) => key === selected || value)
     .map(([key,value]) => (sensors[key] || key) + ' ' + (value ? 'ON' : 'OFF'));
   const phases = {starting:'Đang mở', inputs:'Đọc cảm biến', homing:'Đang dò', ready:'Sẵn sàng',
-    jog:'Đang dịch', stopped:'Đã dừng', failed:'Lỗi'};
+    jog:session?.mode === 'signal' ? 'Đang thử tín hiệu' : 'Đang dịch',
+    done:'Đã thử', stopped:'Đã dừng', failed:'Lỗi'};
   byId('commissionDetail').textContent = [
-    !camera && !active && !status.gpio_access ? 'Đọc GPIO dùng tiện ích GPIO của Orange Pi.' : '',
+    !camera && !active && !status.gpio_access ? 'Cần quyền mở GPIO cho libgpiod.' : '',
     session && (session.mode === 'virtual' ? 'I/O ảo' : 'GPIO thật') + ' · ' + phases[session.state],
     session?.error, session?.state === 'homing' ? session.axis + ' · ' + session.stage : '',
     active && session.enabled ? 'ENABLE ON' : '', reading ? '' : signals.join(' · '),

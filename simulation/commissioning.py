@@ -7,13 +7,14 @@ import fcntl
 import os
 import queue
 import re
-import subprocess
 import threading
 import time
 
-from .calibrate import GPIO, HEADER, SAVED_WIRING, pin_map, real_config, wiring_path
+from .calibrate import (GPIO, HEADER, SAVED_WIRING, SERVO_TEST_SETTINGS, STEP_TEST_SETTINGS,
+                        pin_map, real_config, wiring_path)
 from .calibration import MEASURED, ROOT, VirtualRig, simulation_settings, travel_values
 from .homing import AXES, INPUTS, LABELS, Calibrator, Fault, save_measurement
+from .signal_test import PWM_TESTS, gpio_lines, pwm_test, read_inputs, step_test
 
 TUNING = {
     "reference_gap_mm": (15, 2000), "collision_gap_mm": (10, 1000),
@@ -48,22 +49,6 @@ class StopEvent(threading.Event):
             super().set()
 
 
-def read_header_inputs(pins):
-    """Read the configured inputs through Orange Pi's installed GPIO utility."""
-    table = subprocess.check_output(["/usr/bin/gpio", "readall"], text=True, timeout=1)
-    lines = {}
-    for left, right in re.findall(r"^([^\n]+)\|\|([^\n]+)$", table, re.MULTILINE):
-        a = [cell.strip() for cell in left.strip().strip("|").split("|")]
-        b = [cell.strip() for cell in right.strip().strip("|").split("|")]
-        if len(a) == len(b) == 6:
-            for pin, mode, value, gpio in ((a[5], a[3], a[4], a[0]), (b[0], b[2], b[1], b[5])):
-                if pin.isdecimal() and gpio.isdecimal() and mode == "IN" and value in ("0", "1"):
-                    lines[int(pin)] = (int(gpio), int(value))
-    return {name: bool(lines[abs(pin)][1] ^ (pin < 0))
-            if lines.get(abs(pin), (None,))[0] == HEADER[abs(pin)] else None
-            for name, pin in pins.items()}
-
-
 def configure(changes):
     if not isinstance(changes, dict) or not changes:
         raise Fault("Thiếu thông số I/O")
@@ -72,17 +57,32 @@ def configure(changes):
     before = deepcopy(cfg)
     for key, value in changes.items():
         group, _, name = key.partition(".")
-        if group in AXES and name in ("step", "dir", "steps_per_mm"):
+        if group in AXES and name in ("step", "dir", "steps_per_mm", "driver_pulses_rev",
+                                     "driver_current_a", *STEP_TEST_SETTINGS):
             fields = cfg["axes"][group]
         elif group == "seek_cap_mm" and name in ("x", "y", "z"):
             fields = cfg[group]
-        elif not name and group in (*INPUTS, "enable", *TUNING):
+        elif not name and group in (*INPUTS, "enable", *TUNING, *PWM_TESTS, *SERVO_TEST_SETTINGS):
             fields = cfg["inputs"] if group in INPUTS else cfg
             name = group
         else:
             raise Fault("Thông số không hợp lệ")
-        if value is not None:
-            if name in (*INPUTS, "enable", "step", "dir"):
+        limits = STEP_TEST_SETTINGS.get(name) or SERVO_TEST_SETTINGS.get(name)
+        if limits:
+            _, low, high = limits
+            if type(value) is not int or not low <= value <= high:
+                raise Fault(f"{key} phải là số nguyên từ {low} đến {high}")
+        elif value is not None:
+            if name == "driver_pulses_rev":
+                if type(value) is not int or not 1 <= value <= 100000:
+                    raise Fault("Số xung/vòng driver phải là số nguyên từ 1 đến 100000")
+            elif name == "driver_current_a":
+                if type(value) not in (int, float) or not .01 <= value <= 20:
+                    raise Fault("Dòng driver phải từ 0,01 đến 20 A")
+            elif name in PWM_TESTS:
+                if type(value) is not int or value != PWM_TESTS[name][0]:
+                    raise Fault(f"{name} dùng chân vật lý {PWM_TESTS[name][0]}")
+            elif name in (*INPUTS, "enable", "step", "dir"):
                 if type(value) is not int or abs(value) not in HEADER:
                     raise Fault("Chân vật lý không khả dụng · " + key)
             else:
@@ -90,7 +90,7 @@ def configure(changes):
                 if type(value) not in (int, float) or not low <= value <= high:
                     raise Fault(f"{key} ngoài khoảng {low}–{high}")
         fields[name] = value
-    assigned = [cfg["enable"], *cfg["inputs"].values()]
+    assigned = [cfg["enable"], *cfg["inputs"].values(), *(cfg[name] for name in PWM_TESTS)]
     assigned.extend(row[key] for row in cfg["axes"].values() for key in ("step", "dir"))
     used = [abs(pin) for pin in assigned if pin is not None]
     if len(set(used)) != len(used):
@@ -100,7 +100,7 @@ def configure(changes):
 
 
 class Session:
-    def __init__(self, mode, owner, model):
+    def __init__(self, mode, owner, model, target=None, direction=None):
         if not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{32}", owner):
             raise Fault("Phiên hiệu chuẩn không hợp lệ")
         self.mode, self.owner = mode, owner
@@ -119,7 +119,25 @@ class Session:
         self.report = None
         self.state = "starting"
         self.error = ""
-        if mode == "virtual":
+        self.probe = None
+        self.guard = None
+        self.on_output = None
+        if mode == "signal":
+            self.cfg = real_config(wiring_path())
+            self.target, self.direction = target, direction
+            if target in AXES:
+                if type(direction) is not int or direction not in (-1, 1):
+                    raise Fault("Chọn chiều phát xung STEP")
+                row = self.cfg["axes"][target]
+                self.signal_profile = row
+                self.output_pins = (row["step"], row["dir"])
+                if any(type(pin) is not int or abs(pin) not in HEADER for pin in self.output_pins):
+                    raise Fault("Lưu chân STEP và DIR trước")
+                if abs(self.output_pins[0]) == abs(self.output_pins[1]):
+                    raise Fault("STEP và DIR trùng chân")
+            elif target not in PWM_TESTS or self.cfg.get(target) != PWM_TESTS[target][0]:
+                raise Fault("Chưa cấu hình ngõ PWM yêu cầu")
+        elif mode == "virtual":
             self.cfg = simulation_settings(model)
             span = {k: v + 2*self.cfg["clearance_mm"] for k, v in model["travel_mm"].items()}
             self.rig = VirtualRig(self.cfg, span, speedup=10)
@@ -140,6 +158,8 @@ class Session:
         if self.cancel.is_set() or (self.mode != "inputs" and time.monotonic() >= self.deadline):
             self.cancel.set()
             raise Fault("Đã dừng phiên hoặc mất kết nối trình duyệt")
+        if self.guard:
+            self.guard()
 
     def renew(self, owner):
         if owner == self.owner and not self.cancel.is_set() and time.monotonic() < self.deadline:
@@ -217,23 +237,38 @@ class Session:
                     lock = stack.enter_context((ROOT/".run/supervisor.lock").open("a"))
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     self.check_live()
+                    if self.mode == "signal":
+                        self.state = "jog"
+                        if self.target in AXES:
+                            self.directions[self.target] = self.direction
+                            def add_step():
+                                self.pulses[self.target] += 1
+                            result = step_test(self.output_pins, self.direction, self.signal_profile,
+                                               self.check_live, self.cancel, add_step)
+                            self.record(f"STEP chân {result['step']} và DIR chân {result['dir']} · "
+                                        f"{result['pulses']} xung đã đọc lại")
+                        else:
+                            result = pwm_test(self.target, self.cfg[self.target], self.check_live, self.cancel,
+                                              self.cfg["servo_us"], self.on_output)
+                            self.record(f"PWM chân {result['pin']} · Đọc lại cấu hình kernel đạt")
+                        self.probe = {"target": self.target, **result}
+                        self.state = "done"
+                        return
                     if self.mode == "gpio":
                         # ExitStack releases ENABLE before joining a slow disk task.
                         storage = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-                    if self.mode != "inputs" or all(os.access(f"/dev/gpiochip{i}", os.R_OK) for i in (0, 1)):
-                        self.rig = GPIO(self.pins, stack)
                     if self.mode == "gpio":
+                        self.rig = GPIO(self.pins, stack)
                         self.rig.cancel_fd = self.cancel.attach(stack)
                         self.rig.lease = lambda: self.deadline
                         self.rig.axis_deadline = lambda: self.cal.deadline
                 if self.mode == "inputs":
+                    lines = stack.enter_context(gpio_lines(self.pins, output=False))
                     self.state = "inputs"
                     while True:
                         self.check_live()
-                        if hasattr(self, "rig"):
-                            self.read()
-                        else:
-                            self.active = read_header_inputs(self.pins)
+                        active = read_inputs(lines)
+                        self.active = {name: name in active for name in lines}
                         self.cancel.wait(.15)
                 self.cal = Calibrator(self, self.cfg)
                 self.check_protection()
@@ -291,6 +326,7 @@ class Session:
                 position[name] = cal.pos[i]/cal.scale[i] + (travel["x"] if i == 3 else 0)
         return {"mode": self.mode, "state": self.state, "error": self.error,
                 "enabled": self.enabled, "signals": self.active if valid or self.state == "inputs" else {},
+                "probe": self.probe,
                 "positions": position, "pulses": dict(self.pulses), "directions": dict(self.directions),
                 "trace": list(self.trace),
                 "axis": LABELS[cal.index] if cal else None, "stage": cal.stage if cal else "",

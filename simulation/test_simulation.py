@@ -17,6 +17,70 @@ from urllib.error import HTTPError
 HERE = Path(__file__).resolve().parent
 
 
+class SignalTest(unittest.TestCase):
+    def test_profile_has_ordered_intervals_and_respects_velocity(self):
+        from simulation.calibrate import STEP_TEST_SETTINGS
+        from simulation import signal_test
+
+        try:
+            import ruckig
+        except ImportError:
+            self.skipTest("Optional Pi motion libraries are not installed")
+        profile = {name: limits[0] for name, limits in STEP_TEST_SETTINGS.items()}
+        times, duration = signal_test.pulse_plan(profile)
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        self.assertEqual(len(times), profile["test_steps"])
+        self.assertGreaterEqual(min(gaps), 1 / profile["test_speed"] - 1e-7)
+        self.assertGreater(gaps[0], gaps[len(gaps) // 2])
+        self.assertLess(times[-1], duration)
+
+    def test_step_releases_both_outputs_if_stopped(self):
+        from contextlib import nullcontext
+        from threading import Event
+        from simulation import signal_test
+
+        try:
+            from gpiod.line import Value
+        except ImportError:
+            self.skipTest("Optional Pi motion libraries are not installed")
+        step, direction = Mock(), Mock()
+        step.get_value.return_value = Value.ACTIVE
+        direction.get_value.return_value = Value.ACTIVE
+        lines = {"step": (step, 35), "dir": (direction, 34)}
+        cancel = Event()
+        def check():
+            if cancel.is_set():
+                raise ValueError("stopped")
+        with patch.object(signal_test, "pulse_plan", return_value=([0.001], .01)), \
+                patch.object(signal_test, "gpio_lines", return_value=nullcontext(lines)):
+            with self.assertRaises(ValueError):
+                signal_test.step_test((3, 5), 1, {"test_pulse_us": 50}, check, cancel, cancel.set)
+        step.set_value.assert_called_with(35, Value.INACTIVE)
+        direction.set_value.assert_called_with(34, Value.INACTIVE)
+
+    def test_pwm_disables_after_readback(self):
+        from simulation import signal_test
+
+        class PWM:
+            enabled = False
+            duty_cycle_ns = 0
+
+            def enable(self):
+                self.enabled = True
+
+            def disable(self):
+                self.enabled = False
+
+        from contextlib import nullcontext
+        pwm = PWM()
+        with patch.object(signal_test, "pwm_channel"), \
+                patch.object(signal_test, "open_boot_pwm", return_value=nullcontext(pwm)):
+            result = signal_test.pwm_test("servo_pwm", 37, Mock(), Mock(), 1600)
+        self.assertEqual(result["duty_ns"], 1600000)
+        self.assertEqual(result["period_ns"], 20000000)
+        self.assertFalse(pwm.enabled)
+
+
 class MaskFill(unittest.TestCase):
     def test_limits_fill_and_respects_other_masks(self):
         import numpy as np

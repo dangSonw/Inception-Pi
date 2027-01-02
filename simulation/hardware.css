@@ -1,0 +1,25 @@
+
+.hardware main {grid-template-columns:minmax(0,1fr) 365px}
+.hardware aside {display:block;overflow:auto;padding:16px 18px;border-left:1px solid var(--line)}
+.hardware table {width:100%;border-collapse:collapse;text-align:right}
+.hardware th,.hardware td {padding:5px 6px;border-bottom:1px solid var(--line)}
+.hardware th:first-child,.hardware td:first-child {text-align:left}
+.hardware td button {width:100%;text-align:left}
+.hardware tr.active button {color:#065b4d;background:var(--mint);border-color:#8fbfb4}
+.hardware .jog {margin-top:12px}
+.hardware .jog button {flex:1}
+.hardware .tool-row {justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line)}
+.hardware details {border-bottom:1px solid var(--line);padding:8px 0}
+.hardware summary {cursor:pointer;font-weight:650;padding:5px 0}
+.hardware summary span {font-weight:500;color:var(--muted);margin-left:6px}
+.hardware #inputs {list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0 2px}
+.hardware .signal-on {color:#806900;font-weight:700}
+.hardware #notice {color:#a23529;background:#fff0e8;padding:8px;margin:0 0 10px}
+.hardware #positionHint {bottom:14px;left:14px;padding:7px 10px;pointer-events:none}
+.hardware #preview {width:100%;display:block;border-radius:7px}
+.hardware #settingsTarget {width:100%}
+@media(max-width:800px) {
+  .hardware main {display:flex;flex-direction:column;height:auto}
+  .hardware #view {height:52dvh;min-height:280px}
+  .hardware aside {border-left:0;border-top:1px solid var(--line)}
+}

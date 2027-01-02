@@ -111,6 +111,20 @@
             <p>Chân âm là kích mức thấp. Đọc cảm biến chỉ mở chân vào.</p>
             <div class="pair"><button id="commissionInputs">Đọc GPIO</button><button id="commissionVirtual">Thử 6 trục ảo</button></div>
             <button id="commissionReal">Dò gốc và đo 6 trục thật</button>
+            <details id="signalTest">
+              <summary>Thử ngõ ra thật · ngắt nguồn động lực</summary>
+              <p id="signalPins"></p>
+              <form id="signalForm" class="cal-fields"></form>
+              <div id="signalSteps" class="pair">
+                <button id="signalNegative">Phát xung chiều −</button>
+                <button id="signalPositive">Phát xung chiều +</button>
+              </div>
+              <div class="pair">
+                <button id="signalCutter">Thử PWM DC cắt</button>
+                <button id="signalServo">Thử PWM servo gắp</button>
+              </div>
+              <p id="signalReadback" role="status"></p>
+            </details>
             <div id="commissionJog">
               <button data-jog="-1" data-unit="pulse">−1 xung</button>
               <button data-jog="1" data-unit="pulse">+1 xung</button>
